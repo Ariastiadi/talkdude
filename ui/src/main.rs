@@ -1,6 +1,7 @@
 //! talkdude 2: the screen, written in Rust (Leptos) and compiled to WebAssembly.
 
 mod bridge;
+mod camera;
 mod characters;
 mod files;
 mod icons;
@@ -10,6 +11,8 @@ mod settings;
 mod speech;
 mod state;
 mod voice;
+#[cfg(feature = "web")]
+mod web;
 
 use leptos::html;
 use leptos::prelude::*;
@@ -85,8 +88,9 @@ fn Brand() -> impl IntoView {
 #[component]
 fn Sidebar() -> impl IntoView {
     let c = ctx();
-    let confirm = RwSignal::new(None::<String>);
-    let renaming = RwSignal::new(None::<String>);
+    let pinned = move || c.conversations.with(|v| v.iter().filter(|x| x.pinned).cloned().collect::<Vec<_>>());
+    let others = move || c.conversations.with(|v| v.iter().filter(|x| !x.pinned).cloned().collect::<Vec<_>>());
+    let count = move || c.selected.with(|s| s.len());
     view! {
         <aside class="sidebar">
             <div class="side-top">
@@ -96,95 +100,154 @@ fn Sidebar() -> impl IntoView {
                     on:click=move |_| { c.characters_open.set(true); c.sidebar_open.set(false); }>
                     {icons::people()}<span>"Characters"</span>
                 </button>
-                <input class="side-search" type="search" placeholder="Search chats" aria-label="Search chats"
-                    prop:value=move || c.search.get()
-                    on:input=move |ev| {
-                        c.search.set(event_target_value(&ev));
-                        c.reload_conversations();
-                    } />
+                <div class="side-search-row">
+                    <input class="side-search" type="search" placeholder="Search chats" aria-label="Search chats"
+                        prop:value=move || c.search.get()
+                        on:input=move |ev| {
+                            c.search.set(event_target_value(&ev));
+                            c.reload_conversations();
+                        } />
+                    <button class="icon-btn small select-btn" class:on=move || c.selecting.get()
+                        title="Select chats" aria-label="Select chats"
+                        on:click=move |_| { c.selecting.update(|s| *s = !*s); c.selected.set(Default::default()); }>{icons::check()}</button>
+                </div>
             </div>
             <nav class="conv-list" aria-label="Chats">
-                <For each=move || c.conversations.get() key=|cv| (cv.id.clone(), cv.title.clone(), cv.pinned) let(cv)>
-                    {
-                        let id = cv.id.clone();
-                        let (id_open, id_active, id_confirm, id_ask, id_del, id_pin, id_ren, id_ren2) =
-                            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-                        let avatar = cv.character_id.as_ref().and_then(|ch| c.character_of(ch)).map(|ch| ch.avatar);
-                        let title = cv.title.clone();
-                        let pinned = cv.pinned;
-                        view! {
-                            <div class="conv" class:active=move || c.current.get().as_deref() == Some(id_active.as_str())>
-                                <Show
-                                    when=move || renaming.get().as_deref() == Some(id_ren.as_str())
-                                    fallback={
-                                        let title = title.clone();
-                                        let avatar = avatar.clone();
-                                        move || {
-                                            let id_open = id_open.clone();
-                                            view! {
-                                                <button class="conv-title" title=title.clone() on:click=move |_| c.open(id_open.clone())>
-                                                    {avatar.clone().map(|a| view! { <span class="conv-avatar">{avatar_text(&a)}</span> })}
-                                                    {pinned.then(|| view! { <span class="pin-mark" aria-label="Pinned">"•"</span> })}
-                                                    {title.clone()}
-                                                </button>
-                                            }
-                                        }
-                                    }
-                                >
-                                    {
-                                        let id_ren2 = id_ren2.clone();
-                                        let t = title.clone();
-                                        view! {
-                                            <input class="conv-rename" prop:value=t aria-label="Chat name"
-                                                on:keydown=move |ev: leptos::ev::KeyboardEvent| {
-                                                    if ev.key() == "Enter" { c.rename(id_ren2.clone(), event_target_value(&ev)); renaming.set(None); }
-                                                    if ev.key() == "Escape" { renaming.set(None); }
-                                                }
-                                                on:blur=move |_| renaming.set(None) />
-                                        }
-                                    }
-                                </Show>
-                                <Show
-                                    when=move || confirm.get().as_deref() == Some(id_confirm.as_str())
-                                    fallback={
-                                        let id_ask = id_ask.clone();
-                                        let id_pin = id_pin.clone();
-                                        let id = id.clone();
-                                        move || {
-                                            let (a, p, r) = (id_ask.clone(), id_pin.clone(), id.clone());
-                                            view! {
-                                                <div class="conv-actions">
-                                                    <button class="icon-btn small" title=if pinned { "Unpin" } else { "Pin" } aria-label=if pinned { "Unpin" } else { "Pin" }
-                                                        on:click=move |_| c.toggle_pin(p.clone())>{icons::pin()}</button>
-                                                    <button class="icon-btn small" title="Rename" aria-label="Rename"
-                                                        on:click=move |_| renaming.set(Some(r.clone()))>{icons::pencil()}</button>
-                                                    <button class="icon-btn small" title="Delete chat" aria-label="Delete chat"
-                                                        on:click=move |_| confirm.set(Some(a.clone()))>{icons::trash()}</button>
-                                                </div>
-                                            }
-                                        }
-                                    }
-                                >
-                                    {
-                                        let id_del = id_del.clone();
-                                        view! {
-                                            <button class="danger-chip" on:click=move |_| { confirm.set(None); c.delete(id_del.clone()); }>"Delete"</button>
-                                            <button class="icon-btn small" aria-label="Cancel" on:click=move |_| confirm.set(None)>{icons::close()}</button>
-                                        }
-                                    }
-                                </Show>
-                            </div>
-                        }
-                    }
+                <Show when=move || !pinned().is_empty()>
+                    <div class="side-label">"Pinned"</div>
+                    <For each=pinned key=|cv| (cv.id.clone(), cv.title.clone(), cv.pinned) let(cv)>
+                        <ConvRow cv=cv />
+                    </For>
+                    <Show when=move || !others().is_empty()>
+                        <div class="side-label">"Chats"</div>
+                    </Show>
+                </Show>
+                <For each=others key=|cv| (cv.id.clone(), cv.title.clone(), cv.pinned) let(cv)>
+                    <ConvRow cv=cv />
                 </For>
                 <Show when=move || c.loaded.get() && c.conversations.with(|v| v.is_empty())>
                     <p class="side-empty">{move || if c.search.with(|s| s.trim().is_empty()) { "Your chats will show up here." } else { "No chats found." }}</p>
                 </Show>
             </nav>
-            <button class="side-settings" on:click=move |_| c.open_settings(SettingsTab::Providers)>
-                {icons::gear()}<span>"Settings"</span>
-            </button>
+            <Show
+                when=move || c.selecting.get()
+                fallback=move || view! {
+                    <button class="side-settings" on:click=move |_| c.open_settings(SettingsTab::Providers)>
+                        {icons::gear()}<span>"Settings"</span>
+                    </button>
+                }
+            >
+                <div class="select-bar">
+                    <span class="select-count">{move || format!("{} selected", count())}</span>
+                    <button class="icon-btn small" title="Pin or unpin" aria-label="Pin selected" disabled=move || count() == 0
+                        on:click=move |_| c.pin_selected()>{icons::pin()}</button>
+                    <button class="icon-btn small danger-icon" title="Delete" aria-label="Delete selected" disabled=move || count() == 0
+                        on:click=move |_| c.delete_selected()>{icons::trash()}</button>
+                    <button class="icon-btn small" title="Cancel" aria-label="Cancel selection"
+                        on:click=move |_| { c.selecting.set(false); c.selected.set(Default::default()); }>{icons::close()}</button>
+                </div>
+            </Show>
         </aside>
+    }
+}
+
+#[component]
+fn ConvRow(cv: talkdude_core::Conversation) -> impl IntoView {
+    let c = ctx();
+    let confirm = RwSignal::new(false);
+    let renaming = RwSignal::new(false);
+    let id = cv.id.clone();
+    let avatar = cv.character_id.as_ref().and_then(|ch| c.character_of(ch)).map(|ch| ch.avatar);
+    let title = cv.title.clone();
+    let pinned = cv.pinned;
+    let (id_active, id_sel, id_sel2, id_open, id_pin, id_del, id_ren) =
+        (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+    let is_selected = Signal::derive(move || c.selected.with(|s| s.contains(&id_sel)));
+    let toggle = move || {
+        let id = id_sel2.clone();
+        c.selected.update(|s| {
+            if !s.remove(&id) {
+                s.insert(id);
+            }
+        });
+    };
+    let toggle2 = toggle.clone();
+    view! {
+        <div class="conv" class:active=move || c.current.get().as_deref() == Some(id_active.as_str()) class:picked=is_selected>
+            <Show when=move || c.selecting.get()>
+                <input type="checkbox" class="conv-check" aria-label="Select chat" prop:checked=is_selected on:change={
+                    let toggle = toggle.clone();
+                    move |_| toggle()
+                } />
+            </Show>
+            <Show
+                when=move || renaming.get()
+                fallback={
+                    let title = title.clone();
+                    let avatar = avatar.clone();
+                    let toggle2 = toggle2.clone();
+                    move || {
+                        let id_open = id_open.clone();
+                        let toggle2 = toggle2.clone();
+                        view! {
+                            <button class="conv-title" title=title.clone() on:click=move |_| {
+                                if c.selecting.get_untracked() { toggle2() } else { c.open(id_open.clone()) }
+                            }>
+                                {avatar.clone().map(|a| view! { <span class="conv-avatar">{avatar_text(&a)}</span> })}
+                                <span class="conv-name">{title.clone()}</span>
+                            </button>
+                        }
+                    }
+                }
+            >
+                {
+                    let id_ren = id_ren.clone();
+                    let t = title.clone();
+                    view! {
+                        <input class="conv-rename" prop:value=t aria-label="Chat name"
+                            on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                                if ev.key() == "Enter" { c.rename(id_ren.clone(), event_target_value(&ev)); renaming.set(false); }
+                                if ev.key() == "Escape" { renaming.set(false); }
+                            }
+                            on:blur=move |_| renaming.set(false) />
+                    }
+                }
+            </Show>
+            <Show when=move || !c.selecting.get()>
+                {
+                    let (id_pin, id_del) = (id_pin.clone(), id_del.clone());
+                    view! {
+                        <Show
+                            when=move || confirm.get()
+                            fallback={
+                                let id_pin = id_pin.clone();
+                                move || {
+                                    let p = id_pin.clone();
+                                    view! {
+                                        <div class="conv-actions">
+                                            <button class="icon-btn small" class:on=pinned title=if pinned { "Unpin" } else { "Pin" } aria-label=if pinned { "Unpin" } else { "Pin" }
+                                                on:click=move |_| c.toggle_pin(p.clone())>{icons::pin()}</button>
+                                            <button class="icon-btn small" title="Rename" aria-label="Rename"
+                                                on:click=move |_| renaming.set(true)>{icons::pencil()}</button>
+                                            <button class="icon-btn small" title="Delete chat" aria-label="Delete chat"
+                                                on:click=move |_| confirm.set(true)>{icons::trash()}</button>
+                                        </div>
+                                    }
+                                }
+                            }
+                        >
+                            {
+                                let id_del = id_del.clone();
+                                view! {
+                                    <button class="danger-chip" on:click=move |_| { confirm.set(false); c.delete(id_del.clone()); }>"Delete"</button>
+                                    <button class="icon-btn small" aria-label="Cancel" on:click=move |_| confirm.set(false)>{icons::close()}</button>
+                                }
+                            }
+                        </Show>
+                    }
+                }
+            </Show>
+        </div>
     }
 }
 
@@ -266,6 +329,8 @@ fn Header() -> impl IntoView {
             <Show when=move || !c.characters_open.get() fallback=|| view! { <div class="topbar-title">"Characters"</div> }>
                 {move || title().map(|(a, n)| view! { <div class="topbar-title char-title"><span class="conv-avatar">{avatar_text(&a)}</span>{n}</div> })}
                 <ModelPicker />
+                <button class="icon-btn memory-btn" title="Memory: what talkdude knows about you" aria-label="Memory"
+                    on:click=move |_| c.open_settings(SettingsTab::Memory)>{icons::spark()}</button>
                 <Show when=move || c.current.get().is_some()>
                     <button class="icon-btn export-btn" title="Save this chat as a file" aria-label="Export chat" on:click=move |_| {
                         let Some(id) = c.current.get_untracked() else { return };
@@ -351,6 +416,34 @@ fn sources_view(sources: Vec<Source>) -> impl IntoView {
     })
 }
 
+/// Pictures made by the model, each with a download button.
+fn generated_images(images: Vec<talkdude_core::Image>) -> impl IntoView {
+    let c = ctx();
+    view! {
+        <div class="gen-images">
+            {images.into_iter().enumerate().map(|(i, img)| {
+                let url = format!("data:{};base64,{}", img.mime, img.data);
+                let ext = img.mime.split('/').nth(1).unwrap_or("png").to_string();
+                let name = format!("talkdude-image-{}.{ext}", i + 1);
+                view! {
+                    <figure class="gen-image">
+                        <img src=url alt="Picture made by the AI" />
+                        <button class="btn small-btn" on:click=move |_| {
+                            let (name, data, mime) = (name.clone(), img.data.clone(), img.mime.clone());
+                            spawn_local(async move {
+                                match bridge::save_file(&name, &data, &mime).await {
+                                    Ok(p) => c.notify(format!("Saved to {p}")),
+                                    Err(e) => c.notify(e),
+                                }
+                            });
+                        }>{icons::download()}<span>"Download"</span></button>
+                    </figure>
+                }
+            }).collect_view()}
+        </div>
+    }
+}
+
 #[component]
 fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
     let c = ctx();
@@ -364,9 +457,12 @@ fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
     let draft = RwSignal::new(m.text.clone());
     let images = m.images.clone();
     let files = m.files.clone();
+    let id_reply = m.id.clone();
+    let editing_reply = move || c.editing_reply.get().as_deref() == Some(id_reply.as_str());
+    let reply_draft = RwSignal::new(m.text.clone());
     view! {
         <div class="msg" class:user=is_user class:model=!is_user>
-            {(!images.is_empty()).then(|| view! {
+            {(is_user && !images.is_empty()).then(|| view! {
                 <div class="msg-images">
                     {images.iter().map(|i| view! { <img class="msg-img" src=format!("data:{};base64,{}", i.mime, i.data) alt="Attached picture" /> }).collect_view()}
                 </div>
@@ -399,18 +495,42 @@ fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
                     </Show>
                 }.into_any()
             } else {
-                view! { <div class="md" inner_html=html></div> }.into_any()
+                let mid = m.id.clone();
+                view! {
+                    <Show when=editing_reply.clone() fallback=move || view! { <div class="md" inner_html=html.clone()></div> }>
+                        {
+                            let mid = mid.clone();
+                            view! {
+                                <div class="edit-box">
+                                    <textarea rows="6" prop:value=move || reply_draft.get() on:input=move |ev| reply_draft.set(event_target_value(&ev))></textarea>
+                                    <div class="form-actions">
+                                        <button class="btn-primary" on:click=move |_| c.edit_reply(mid.clone(), reply_draft.get_untracked())>"Save"</button>
+                                        <button class="btn" on:click=move |_| c.editing_reply.set(None)>"Cancel"</button>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </Show>
+                }.into_any()
             }}
+            {(!is_user && !images.is_empty()).then(|| generated_images(images.clone()))}
             {sources_view(m.sources.clone())}
             {m.error.clone().map(|e| view! { <div class="msg-error" role="alert">{e}</div> })}
             <div class="msg-actions">
                 {(!is_user && !text.is_empty()).then(|| {
-                    let (t, t2, id) = (text.clone(), text.clone(), id.clone());
-                    let id2 = id.clone();
+                    let (t, t2, t3, t4, id) = (text.clone(), text.clone(), text.clone(), text.clone(), id.clone());
+                    let (id2, id3) = (id.clone(), id.clone());
+                    let real = !id.starts_with("local-");
                     view! {
                         <button class="icon-btn small" title="Copy" aria-label="Copy" on:click=move |_| copy_text(t.clone(), c)>{icons::copy()}</button>
                         <button class="icon-btn small speak-btn" class:on=move || c.speaking.get().as_deref() == Some(id2.as_str())
                             title="Read aloud" aria-label="Read aloud" on:click=move |_| speech::speak(c, id.clone(), &t2)>{icons::speaker()}</button>
+                        {real.then(|| view! {
+                            <button class="icon-btn small" title="Edit this answer" aria-label="Edit reply" disabled=move || c.busy()
+                                on:click=move |_| { reply_draft.set(t3.clone()); c.editing_reply.set(Some(id3.clone())); }>{icons::pencil()}</button>
+                            <button class="icon-btn small" title="Pin to memory (talkdude remembers it in later chats)" aria-label="Pin to memory"
+                                on:click=move |_| c.pin_to_memory(t4.clone())>{icons::pin()}</button>
+                        })}
                     }
                 })}
                 {(!is_user && m.variants.len() > 1).then(|| {
@@ -485,7 +605,7 @@ fn Chat() -> impl IntoView {
                         <details class="thinking" open=l.text.is_empty()><summary>"Thinking…"</summary><div class="thinking-text">{l.thinking.clone()}</div></details>
                     })}
                     {l.notice.clone().map(|n| view! { <div class="msg-notice">{n}</div> })}
-                    {if l.text.is_empty() && l.thinking.is_empty() {
+                    {if l.text.is_empty() && l.thinking.is_empty() && l.images.is_empty() {
                         view! {
                             <div class="typing-row">
                                 <div class="typing" aria-label="Writing"><span></span><span></span><span></span></div>
@@ -495,6 +615,7 @@ fn Chat() -> impl IntoView {
                     } else {
                         view! { <div class="md" inner_html=html></div> }.into_any()
                     }}
+                    {(!l.images.is_empty()).then(|| generated_images(l.images.clone()))}
                     {sources_view(l.sources.clone())}
                     {l.error.clone().map(|e| view! { <div class="msg-error" role="alert">{e}</div> })}
                 </div>
@@ -546,11 +667,7 @@ fn Welcome() -> impl IntoView {
                     </Show>
                 }
             >
-                <p class="welcome-sub">"Pick how talkdude thinks. Free options: run an AI on this device (no key, works offline), or add Gemini, Groq or OpenRouter (free tiers)."</p>
-                <div class="welcome-actions">
-                    <button class="btn-primary" on:click=move |_| c.open_settings(SettingsTab::Device)>{icons::chip()}<span>"AI on this device"</span></button>
-                    <button class="btn" on:click=move |_| c.open_settings(SettingsTab::Providers)>{icons::key()}<span>"Add AI provider"</span></button>
-                </div>
+                <AiSetup />
             </Show>
         </div>
     }
@@ -691,17 +808,221 @@ fn Composer() -> impl IntoView {
                     <button class="send-btn stop" aria-label="Stop" title="Stop" on:click=move |_| c.stop()>{icons::stop()}</button>
                 </Show>
             </div>
-            <div class="composer-tools">
-                <button class="toggle" class:on=move || c.settings.with(|s| s.web) aria-pressed=move || c.settings.with(|s| s.web).to_string()
-                    title="Search the web before answering"
-                    on:click=move |_| { c.settings.update(|s| s.web = !s.web); c.save_settings(); }>{icons::globe()}<span>"Web"</span></button>
-                <Show when=move || c.model_thinks()>
-                    <button class="toggle" class:on=move || c.settings.with(|s| s.think) aria-pressed=move || c.settings.with(|s| s.think).to_string()
-                        title="Think before answering (slower, better)"
-                        on:click=move |_| { c.settings.update(|s| s.think = !s.think); c.save_settings(); }>{icons::bulb()}<span>"Think"</span></button>
+            <ToolsBar />
+        </div>
+    }
+}
+
+/// A row in the Tools menu with a switch.
+fn tool_row(icon: AnyView, title: &'static str, sub: &'static str, on: Signal<bool>, flip: impl Fn() + 'static) -> impl IntoView {
+    view! {
+        <button class="tool-row" role="menuitemcheckbox" aria-checked=move || on.get().to_string() on:click=move |_| flip()>
+            <span class="tool-ic">{icon}</span>
+            <span class="tool-text"><span class="tool-title">{title}</span><span class="tool-sub">{sub}</span></span>
+            <span class="switch" class:on=move || on.get()><span class="knob"></span></span>
+        </button>
+    }
+}
+
+/// Web search, thinking, code and the user's instructions, under the message box.
+#[component]
+fn ToolsBar() -> impl IntoView {
+    let c = ctx();
+    let open = RwSignal::new(false);
+    let web = Signal::derive(move || c.settings.with(|s| s.web));
+    let think = Signal::derive(move || c.settings.with(|s| s.think));
+    let code = Signal::derive(move || c.settings.with(|s| s.code_execution));
+    let save = move |f: fn(&mut bridge::Settings)| {
+        c.settings.update(f);
+        c.save_settings();
+    };
+    let shows_think = move || c.model_thinks();
+    let shows_code = move || c.model_runs_code();
+    let active = move || {
+        let mut n = 0;
+        if web.get() {
+            n += 1;
+        }
+        if think.get() && shows_think() {
+            n += 1;
+        }
+        if code.get() && shows_code() {
+            n += 1;
+        }
+        n + c.settings.with(|s| s.instructions.iter().filter(|i| i.on).count())
+    };
+    view! {
+        <div class="composer-tools">
+            <div class="tools-wrap">
+                <button class="toggle tools-btn" class:on=move || open.get() aria-haspopup="menu" aria-expanded=move || open.get().to_string()
+                    title="Tools: web search, thinking, code and your instructions"
+                    on:click=move |_| open.update(|o| *o = !*o)>
+                    {icons::tools()}<span>"Tools"</span>
+                    <Show when=move || active() != 0><span class="tools-count">{active}</span></Show>
+                </button>
+                <Show when=move || open.get()>
+                    <div class="popup-backdrop" on:click=move |_| open.set(false)></div>
+                    <div class="tools-menu" role="menu">
+                        <div class="tools-head">"Tools"</div>
+                        {tool_row(icons::globe().into_any(), "Web search", "Search the internet and read pages before answering", web, move || save(|s| s.web = !s.web))}
+                        <Show when=shows_think>
+                            {tool_row(icons::bulb().into_any(), "Think first", "Slower, but better at hard questions", think, move || save(|s| s.think = !s.think))}
+                            <Show when=move || think.get() && !c.thinking_levels().is_empty()>
+                                <div class="level-row" role="group" aria-label="Thinking level">
+                                    {move || c.thinking_levels().iter().map(|l| {
+                                        let l = *l;
+                                        view! {
+                                            <button class="chip level" class:on=move || c.settings.with(|s| s.thinking_level == l)
+                                                on:click=move |_| { c.settings.update(|s| s.thinking_level = l.to_string()); c.save_settings(); }>
+                                                {match l { "low" => "Low", "medium" => "Medium", _ => "High" }}
+                                            </button>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            </Show>
+                        </Show>
+                        <Show when=shows_code>
+                            {tool_row(icons::code().into_any(), "Code execution", "Gemini writes and runs Python to work things out", code, move || save(|s| s.code_execution = !s.code_execution))}
+                        </Show>
+                        <div class="tools-sub-head">"Your instructions"</div>
+                        <Show when=move || c.settings.with(|s| s.instructions.is_empty())>
+                            <p class="tools-empty">"Tell talkdude how to answer, for example \"Always answer in Indonesian\"."</p>
+                        </Show>
+                        {move || c.settings.with(|s| s.instructions.clone()).into_iter().map(|ins| {
+                            let id = ins.id.clone();
+                            view! {
+                                <label class="ins-row">
+                                    <input type="checkbox" prop:checked=ins.on on:change=move |_| {
+                                        let id = id.clone();
+                                        c.settings.update(|s| { if let Some(i) = s.instructions.iter_mut().find(|i| i.id == id) { i.on = !i.on; } });
+                                        c.save_settings();
+                                    } />
+                                    <span>{ins.text.clone()}</span>
+                                </label>
+                            }
+                        }).collect_view()}
+                        <button class="link-btn" on:click=move |_| { open.set(false); c.open_settings(SettingsTab::Persona); }>"Manage instructions…"</button>
+                    </div>
                 </Show>
-                <span class="composer-note">"AI can be wrong. Check important answers."</span>
+            </div>
+            <Show when=move || web.get()>
+                <button class="chip active-chip" title="Web search is on (tap to turn off)" on:click=move |_| save(|s| s.web = false)>{icons::globe()}"Web"</button>
+            </Show>
+            <Show when=move || think.get() && shows_think()>
+                <button class="chip active-chip" title="Thinking is on (tap to turn off)" on:click=move |_| save(|s| s.think = false)>
+                    {icons::bulb()}{move || if c.thinking_levels().is_empty() { "Think".to_string() } else {
+                        format!("Think · {}", match c.settings.with(|s| s.thinking_level.clone()).as_str() { "low" => "Low", "medium" => "Medium", _ => "High" })
+                    }}
+                </button>
+            </Show>
+            <Show when=move || code.get() && shows_code()>
+                <button class="chip active-chip" title="Code execution is on (tap to turn off)" on:click=move |_| save(|s| s.code_execution = false)>{icons::code()}"Code"</button>
+            </Show>
+            <span class="composer-note">"AI can be wrong. Check important answers."</span>
+        </div>
+    }
+}
+
+/// First start: pick how talkdude thinks, and start right here.
+#[component]
+fn AiSetup() -> impl IntoView {
+    let c = ctx();
+    let key = RwSignal::new(String::new());
+    let status = RwSignal::new(None::<(bool, String)>);
+    let busy = RwSignal::new(false);
+    // The model to suggest: small for phones and the Edge version.
+    let pick = move || {
+        let phone = coarse_pointer();
+        let prefer: &[&str] = if cfg!(feature = "web") { &["qwen2.5-0.5b"] } else if phone { &["qwen2.5-1.5b", "qwen3.5-0.8b"] } else { &["qwen3.5-0.8b", "qwen2.5-1.5b"] };
+        c.device.with(|d| prefer.iter().find_map(|k| d.iter().find(|m| m.key == *k)).or_else(|| d.first()).cloned())
+    };
+    let progress = move || pick().and_then(|m| c.downloads.with(|d| d.get(&m.file).copied()));
+    // When the download finishes, start with that model.
+    Effect::new(move |prev: Option<bool>| {
+        let done = pick().map(|m| m.downloaded).unwrap_or(false);
+        if done && prev == Some(false) {
+            if let Some(m) = pick() {
+                c.set_model(format!("device::{}", m.key));
+            }
+        }
+        done
+    });
+    let start_gemini = move || {
+        let k = key.get_untracked().trim().to_string();
+        if k.len() < 20 {
+            status.set(Some((false, "Paste the whole key from Google AI Studio.".into())));
+            return;
+        }
+        let p = talkdude_core::presets::PRESETS.iter().find(|p| p.key == "gemini").expect("gemini preset");
+        let prov = talkdude_core::Provider {
+            id: String::new(),
+            kind: p.kind,
+            name: "Google Gemini".into(),
+            base_url: p.base_url.into(),
+            models: p.models.iter().map(|m| m.to_string()).collect(),
+            has_key: false,
+        };
+        busy.set(true);
+        status.set(Some((true, "Checking the key…".into())));
+        spawn_local(async move {
+            match bridge::provider_save(&prov, Some(k)).await {
+                Ok(saved) => match bridge::provider_models(&saved.id, false).await {
+                    Ok(_) => {
+                        c.reload_providers();
+                        c.set_model(talkdude_core::make_model_id(&saved.id, &prov.models[0]));
+                        status.set(None);
+                        c.notify("Gemini is ready. Say hi!");
+                    }
+                    Err(e) => {
+                        let _ = bridge::provider_delete(&saved.id).await;
+                        status.set(Some((false, e)));
+                    }
+                },
+                Err(e) => status.set(Some((false, e))),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <p class="welcome-sub">"Choose an AI to start chatting. Both are free."</p>
+        <div class="setup-cards">
+            <div class="setup-card">
+                <div class="setup-head">{icons::chip()}<span class="setup-title">"On-device AI"</span></div>
+                <p class="setup-sub">"No key · no limits · works offline. Runs on this device, so nothing you type leaves it."</p>
+                {move || pick().map(|m| {
+                    let (file, url, size, key2) = (m.file.clone(), m.url.clone(), m.size, m.key.clone());
+                    view! {
+                        <p class="setup-model">{format!("{} · {}", m.name, crate::settings::gb(m.size))}</p>
+                        {move || match progress() {
+                            Some(p) => view! {
+                                <div class="bar"><div class="bar-fill" style=format!("width:{:.0}%", p * 100.0)></div></div>
+                                <span class="hint">{format!("Getting your on-device AI ready… {:.0}%", p * 100.0)}</span>
+                            }.into_any(),
+                            None => {
+                                let (file, url, key2) = (file.clone(), url.clone(), key2.clone());
+                                if m.downloaded {
+                                    view! { <button class="btn-primary" on:click=move |_| c.set_model(format!("device::{key2}"))>"Start"</button> }.into_any()
+                                } else {
+                                    view! { <button class="btn-primary" on:click=move |_| c.download(file.clone(), url.clone(), size)>{icons::download()}<span>"Download and start"</span></button> }.into_any()
+                                }
+                            }
+                        }}
+                    }
+                })}
+            </div>
+            <div class="setup-card">
+                <div class="setup-head">{icons::key()}<span class="setup-title">"Google Gemini"</span></div>
+                <p class="setup-sub">"Free key · smartest answers, pictures, files and Google Search."</p>
+                <button class="link-btn" on:click=move |_| { spawn_local(async move { bridge::open_url("https://aistudio.google.com/apikey").await }); }>"Get a free key at Google AI Studio"</button>
+                <div class="add-row">
+                    <input type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key"
+                        prop:value=move || key.get() on:input=move |ev| key.set(event_target_value(&ev))
+                        on:keydown=move |ev: leptos::ev::KeyboardEvent| { if ev.key() == "Enter" { start_gemini(); } } />
+                    <button class="btn-primary" disabled=move || busy.get() on:click=move |_| start_gemini()>"Start"</button>
+                </div>
+                {move || status.get().map(|(ok, m)| view! { <div class=if ok { "status ok" } else { "status bad" }>{m}</div> })}
             </div>
         </div>
+        <button class="link-btn setup-more" on:click=move |_| c.open_settings(SettingsTab::Providers)>"Other AI providers: Groq, OpenRouter, OpenAI, Claude, Ollama…"</button>
     }
 }

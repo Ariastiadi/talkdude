@@ -32,6 +32,7 @@ pub fn open(c: Ctx) {
 }
 
 pub fn close(c: Ctx) {
+    crate::camera::stop();
     c.voice_open.set(false);
     c.voice_run.update(|r| *r += 1);
     mic::stop_and_discard();
@@ -108,6 +109,17 @@ async fn run_loop(c: Ctx, run: u64) {
         empty_turns = 0;
         // 3. Send and wait for the answer.
         c.voice_phase.set(Phase::Thinking);
+        // With the camera on, the AI also gets what it sees right now.
+        if crate::camera::on() {
+            let shot = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.query_selector(".voice-cam").ok().flatten())
+                .and_then(|v| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlVideoElement>(v).ok())
+                .and_then(|v| crate::camera::snapshot(&v));
+            if let Some(img) = shot {
+                c.attachments.set(vec![crate::state::Attachment::Picture("camera.jpg".into(), img)]);
+            }
+        }
         c.send(text);
         mic::sleep(50).await;
         while alive(c, run) && c.busy() {
@@ -188,9 +200,34 @@ pub fn VoiceChat() -> impl IntoView {
             1.0
         }
     };
+    let cam_on = RwSignal::new(false);
+    let front = RwSignal::new(true);
+    let video: NodeRef<leptos::html::Video> = NodeRef::new();
+    let open_cam = move || {
+        let Some(v) = video.get_untracked() else { return };
+        let f = front.get_untracked();
+        leptos::task::spawn_local(async move {
+            match crate::camera::start(&v, f).await {
+                Ok(()) => cam_on.set(true),
+                Err(e) => {
+                    cam_on.set(false);
+                    c.notify(e);
+                }
+            }
+        });
+    };
     view! {
-        <div class="voice-chat" role="dialog" aria-label="Voice chat">
+        <div class="voice-chat" class:with-cam=move || cam_on.get() role="dialog" aria-label="Voice chat">
             <button class="icon-btn voice-close" aria-label="End voice chat" on:click=move |_| close(c)>{icons::close()}</button>
+            <video class="voice-cam" node_ref=video autoplay=true muted=true playsinline=true class:shown=move || cam_on.get()></video>
+            <div class="voice-cam-tools">
+                <button class="icon-btn" class:on=move || cam_on.get() title="Camera: the AI also sees what you show it"
+                    aria-label=move || if cam_on.get() { "Turn camera off" } else { "Turn camera on" }
+                    on:click=move |_| { if cam_on.get_untracked() { crate::camera::stop(); cam_on.set(false); } else { open_cam(); } }>{icons::camera()}</button>
+                <Show when=move || cam_on.get()>
+                    <button class="icon-btn" title="Switch camera" aria-label="Switch camera" on:click=move |_| { front.update(|f| *f = !*f); open_cam(); }>{icons::redo()}</button>
+                </Show>
+            </div>
             <button class=move || format!("voice-orb {:?}", c.voice_phase.get()).to_lowercase()
                 style=move || format!("transform: scale({:.2})", scale())
                 aria-label=label

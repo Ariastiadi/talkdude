@@ -1,6 +1,6 @@
 //! App state and the actions that change it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -8,8 +8,9 @@ use leptos::task::spawn_local;
 use talkdude_core::characters::{Character, Persona};
 use talkdude_core::device::DEVICE_PROVIDER_ID;
 use talkdude_core::web::Source;
+use talkdude_core::protocol::{gemini_levels, gemini_runs_code, gemini_thinks};
 use talkdude_core::{
-    make_model_id, split_model_id, title_from, AnswerOptions, Conversation, FileText, Image, Message, Provider, Role,
+    make_model_id, split_model_id, title_from, AnswerOptions, Conversation, FileText, Image, Message, Provider, ProviderKind, Role,
     StreamEvent,
 };
 
@@ -27,6 +28,7 @@ pub struct Live {
     pub notice: Option<String>,
     pub error: Option<String>,
     pub sources: Vec<Source>,
+    pub images: Vec<Image>,
 }
 
 /// Something attached to the message being written.
@@ -81,6 +83,11 @@ pub struct Ctx {
     pub voice_level: RwSignal<f32>,
     pub voice_tap: RwSignal<bool>,
     pub voice_heard: RwSignal<String>,
+    /// Picking several chats in the sidebar.
+    pub selecting: RwSignal<bool>,
+    pub selected: RwSignal<HashSet<String>>,
+    /// An answer being edited.
+    pub editing_reply: RwSignal<Option<String>>,
     run_counter: RwSignal<u64>,
 }
 
@@ -125,6 +132,9 @@ impl Ctx {
             voice_level: RwSignal::new(0.0),
             voice_tap: RwSignal::new(false),
             voice_heard: RwSignal::new(String::new()),
+            selecting: RwSignal::new(false),
+            selected: RwSignal::new(HashSet::new()),
+            editing_reply: RwSignal::new(None),
             run_counter: RwSignal::new(0),
         }
     }
@@ -238,8 +248,88 @@ impl Ctx {
         let sel = self.settings.with(|s| s.selected_model.clone());
         match split_model_id(&sel) {
             Some((DEVICE_PROVIDER_ID, key)) => self.device.with(|d| d.iter().any(|m| m.key == key && m.thinks)),
-            _ => false,
+            _ => self.gemini_model().map(|m| gemini_thinks(&m)).unwrap_or(false),
         }
+    }
+
+    /// The selected model's name when it is a Gemini model.
+    pub fn gemini_model(&self) -> Option<String> {
+        let sel = self.settings.with(|s| s.selected_model.clone());
+        let (pid, model) = split_model_id(&sel)?;
+        let kind = self.providers.with(|ps| ps.iter().find(|p| p.id == pid).map(|p| p.kind))?;
+        (kind == ProviderKind::Gemini).then(|| model.to_string())
+    }
+
+    /// Thinking levels the selected model offers (Gemini 3).
+    pub fn thinking_levels(&self) -> &'static [&'static str] {
+        self.gemini_model().map(|m| gemini_levels(&m)).unwrap_or(&[])
+    }
+
+    /// The selected model can run code itself (Gemini).
+    pub fn model_runs_code(&self) -> bool {
+        self.gemini_model().map(|m| gemini_runs_code(&m)).unwrap_or(false)
+    }
+
+    /// Changes the text of an answer.
+    pub fn edit_reply(self, id: String, text: String) {
+        spawn_local(async move {
+            match bridge::message_set_text(&id, &text).await {
+                Ok(m) => {
+                    self.messages.update(|ms| {
+                        if let Some(x) = ms.iter_mut().find(|x| x.id == m.id) {
+                            *x = m;
+                        }
+                    });
+                    self.editing_reply.set(None);
+                }
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
+    /// Keeps a piece of an answer in memory (used in later chats).
+    pub fn pin_to_memory(self, text: String) {
+        let t: String = text.trim().chars().take(600).collect();
+        if t.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match bridge::note_add(&t).await {
+                Ok(()) => self.notify("Pinned to memory"),
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
+    /// Deletes the picked chats.
+    pub fn delete_selected(self) {
+        let ids: Vec<String> = self.selected.get_untracked().into_iter().collect();
+        spawn_local(async move {
+            for id in &ids {
+                let _ = bridge::conversation_delete(id).await;
+            }
+            if self.current.get_untracked().map(|c| ids.contains(&c)).unwrap_or(false) {
+                self.new_chat();
+            }
+            self.selected.set(HashSet::new());
+            self.selecting.set(false);
+            self.reload_conversations();
+            self.notify(format!("Deleted {} chat{}", ids.len(), if ids.len() == 1 { "" } else { "s" }));
+        });
+    }
+
+    /// Pins the picked chats (or unpins them when all are pinned).
+    pub fn pin_selected(self) {
+        let ids: Vec<String> = self.selected.get_untracked().into_iter().collect();
+        let all_pinned = self.conversations.with_untracked(|cs| ids.iter().all(|id| cs.iter().any(|c| &c.id == id && c.pinned)));
+        spawn_local(async move {
+            for id in &ids {
+                let _ = bridge::conversation_pin(id, !all_pinned).await;
+            }
+            self.selected.set(HashSet::new());
+            self.selecting.set(false);
+            self.reload_conversations();
+        });
     }
 
     fn fix_selected_model(&self) {
@@ -585,6 +675,10 @@ impl Ctx {
                     StreamEvent::Notice(n) => l.notice = Some(n),
                     StreamEvent::Error(e) => l.error = Some(e),
                     StreamEvent::Sources(s) => l.sources = s,
+                    StreamEvent::Image(i) => {
+                        l.status = None;
+                        l.images.push(i)
+                    }
                     StreamEvent::Memory(_) | StreamEvent::Usage(_) | StreamEvent::Done => {}
                 }
             });

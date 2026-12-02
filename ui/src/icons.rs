@@ -37,3 +37,8 @@ pub fn mic() -> impl IntoView { icon("M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 
 pub fn wave() -> impl IntoView { icon("M3 12h2M7 8v8M11 5v14M15 8v8M19 10v4M21 12h0") }
 pub fn export() -> impl IntoView { icon("M12 3v12M7 8l5-5 5 5M5 14v6h14v-6") }
 pub fn upload() -> impl IntoView { icon("M12 21V9M7 14l5-5 5 5M5 4h14") }
+pub fn check() -> impl IntoView { icon("M4 4h16v16H4zM8 12l3 3 5-6") }
+pub fn tools() -> impl IntoView { icon("M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M16 4v4M10 10v4M16 16v4") }
+pub fn code() -> impl IntoView { icon("M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14") }
+pub fn camera() -> impl IntoView { icon("M4 8h3l2-3h6l2 3h3v11H4zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z") }
+pub fn spark() -> impl IntoView { icon("M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z") }

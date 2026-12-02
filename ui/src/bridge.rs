@@ -11,6 +11,7 @@ use talkdude_core::characters::{Character, Persona};
 use talkdude_core::memory::Note;
 use talkdude_core::{AnswerOptions, Conversation, FileText, Message, Provider, StreamEvent};
 
+#[cfg(not(feature = "web"))]
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "core"], js_name = invoke, catch)]
@@ -26,6 +27,14 @@ extern "C" {
     fn set_onmessage(this: &TauriChannel, f: &js_sys::Function);
 }
 
+// The Edge version: the same commands, answered by the worker (web/).
+#[cfg(feature = "web")]
+async fn tauri_invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue> {
+    crate::web::invoke(cmd, args).await
+}
+#[cfg(feature = "web")]
+type TauriChannel = crate::web::Channel;
+
 fn to_js<T: Serialize + ?Sized>(v: &T) -> JsValue {
     v.serialize(&serde_wasm_bindgen::Serializer::json_compatible()).unwrap_or(JsValue::NULL)
 }
@@ -38,6 +47,9 @@ fn js_error(e: JsValue) -> String {
 
 /// True inside the app (the Tauri bridge is present).
 pub fn in_app() -> bool {
+    if cfg!(feature = "web") {
+        return true;
+    }
     let w = web_sys::window().unwrap();
     js_sys::Reflect::get(&w, &"__TAURI__".into()).map(|v| !v.is_undefined()).unwrap_or(false)
 }
@@ -73,6 +85,18 @@ fn yes() -> bool {
 fn one() -> f32 {
     1.0
 }
+fn high() -> String {
+    "high".into()
+}
+
+/// One of the user's own instructions (used when switched on).
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Instruction {
+    pub id: String,
+    pub text: String,
+    pub on: bool,
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -90,6 +114,13 @@ pub struct Settings {
     pub imported_v1: bool,
     pub stt_model: String,
     pub stt_language: String,
+    #[serde(default = "high")]
+    pub thinking_level: String,
+    pub code_execution: bool,
+    pub safety_off: bool,
+    #[serde(default = "yes")]
+    pub fallback: bool,
+    pub instructions: Vec<Instruction>,
 }
 
 impl Default for Settings {
@@ -106,6 +137,11 @@ impl Default for Settings {
             imported_v1: false,
             stt_model: "tiny".into(),
             stt_language: "auto".into(),
+            thinking_level: "high".into(),
+            code_execution: false,
+            safety_off: false,
+            fallback: true,
+            instructions: vec![],
         }
     }
 }
@@ -140,11 +176,17 @@ pub struct RestoreSummary {
 pub async fn message_variant(message_id: &str, index: usize) -> Result<Message, String> {
     call("td_message_variant", args! { "messageId": message_id, "index": index }).await
 }
+pub async fn message_set_text(message_id: &str, text: &str) -> Result<Message, String> {
+    call("td_message_set_text", args! { "messageId": message_id, "text": text }).await
+}
 pub async fn run_code(language: &str, code: &str) -> Result<RunOutput, String> {
     call("td_run_code", args! { "language": language, "code": code }).await
 }
 pub async fn export_chat(conversation_id: &str) -> Result<String, String> {
     call("td_export_chat", args! { "conversationId": conversation_id }).await
+}
+pub async fn save_file(name: &str, data_b64: &str, mime: &str) -> Result<String, String> {
+    call("td_save_file", args! { "name": name, "data": data_b64, "mime": mime }).await
 }
 pub async fn backup() -> Result<String, String> {
     call("td_backup", args! {}).await
@@ -313,7 +355,7 @@ pub async fn device_download(url: &str, file: &str, on_progress: impl FnMut(u64)
     let ch = TauriChannel::new();
     ch.set_onmessage(cb.as_ref().unchecked_ref());
     let a = args! { "url": url, "file": file };
-    let _ = js_sys::Reflect::set(&a, &"onProgress".into(), &ch);
+    let _ = js_sys::Reflect::set(&a, &"onProgress".into(), ch.as_ref());
     let r = tauri_invoke("llm_download", a).await;
     cb.forget();
     r.map(|_| ()).map_err(js_error)
@@ -338,7 +380,7 @@ pub async fn chat(
     let ch = TauriChannel::new();
     ch.set_onmessage(cb.as_ref().unchecked_ref());
     let a = args! { "conversationId": conversation_id, "options": options, "now": now };
-    let _ = js_sys::Reflect::set(&a, &"onEvent".into(), &ch);
+    let _ = js_sys::Reflect::set(&a, &"onEvent".into(), ch.as_ref());
     let r = tauri_invoke("td_chat", a).await;
     // The channel may still deliver a last event after the command returns, so the
     // callback must outlive this call (callers ignore events from finished answers).

@@ -1,3 +1,4 @@
+#![cfg_attr(feature = "web", allow(dead_code))]
 //! First start of talkdude 2: move chats and settings from talkdude 1.x, which
 //! kept them in this web view's IndexedDB ("LumiAI"). Keys are then removed
 //! from the old storage, so they only live in the app's key store.
@@ -104,6 +105,33 @@ async fn forget_old_keys(db: &web_sys::IdbDatabase, data: &serde_json::Value) {
     }
 }
 
+/// The Edge version: talkdude 1's data was handed over by the helper.
+#[cfg(feature = "web")]
+pub async fn run(c: Ctx) {
+    let Some(data) = crate::web::take_v1_data().await else {
+        c.settings.update(|s| s.imported_v1 = true);
+        let s = c.settings.get_untracked();
+        let _ = bridge::settings_save(&s).await;
+        return;
+    };
+    match bridge::import_v1(&data).await {
+        Ok(sum) => {
+            crate::web::drop_v1_data().await;
+            if let Ok(s) = bridge::settings().await {
+                c.settings.set(s);
+            }
+            if sum.conversations + sum.providers + sum.notes + sum.characters > 0 {
+                c.notify(format!(
+                    "Moved from talkdude 1: {} chats, {} AI providers, {} memories, {} characters.",
+                    sum.conversations, sum.providers, sum.notes, sum.characters
+                ));
+            }
+        }
+        Err(e) => c.notify(format!("Moving your talkdude 1 chats failed: {e}")),
+    }
+}
+
+#[cfg(not(feature = "web"))]
 pub async fn run(c: Ctx) {
     if !bridge::in_app() {
         return;

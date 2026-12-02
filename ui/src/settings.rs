@@ -237,7 +237,29 @@ fn Providers() -> impl IntoView {
                         {icons::plus()}<span>"Add"</span>
                     </button>
                 </div>
-                <p class="hint">"Keys are kept by the app itself (Windows Credential Manager / macOS Keychain / the app's private storage) and are never shown again."</p>
+                <p class="hint">{if cfg!(feature = "web") {
+                    "Keys are kept by talkdude's own engine in this browser's private storage, only sent to the provider, and never shown again."
+                } else {
+                    "Keys are kept by the app itself (Windows Credential Manager / macOS Keychain / the app's private storage) and are never shown again."
+                }}</p>
+                <h3 class="sub-title">"Answers"</h3>
+                <div class="form">
+                    <label class="radio">
+                        <input type="checkbox" prop:checked=move || c.settings.with(|s| s.fallback)
+                            on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.fallback = on); c.save_settings(); } />
+                        "Keep going when a model hits its limit (another of your models answers)"
+                    </label>
+                    <label class="radio">
+                        <input type="checkbox" prop:checked=move || !c.settings.with(|s| s.safety_off)
+                            on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.safety_off = !on); c.save_settings(); } />
+                        "Gemini content filter"
+                    </label>
+                    <p class="hint">{move || if c.settings.with(|s| s.safety_off) {
+                        "Off: Gemini's safety categories are set to BLOCK_NONE (18+). Google's own policies still apply."
+                    } else {
+                        "On: Gemini blocks answers it considers harmful (Google's default)."
+                    }}</p>
+                </div>
             }
         >
             {move || draft.get().map(|d| {
@@ -286,7 +308,7 @@ fn Providers() -> impl IntoView {
     }
 }
 
-fn gb(bytes: u64) -> String {
+pub fn gb(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.1} GB", bytes as f64 / 1e9)
     } else {
@@ -385,7 +407,11 @@ fn Device() -> impl IntoView {
                 }
             </For>
         </div>
-        <p class="hint">"Downloads come from Hugging Face and can continue after a break. On phones, Qwen 2.5 1.5B or Qwen 3.5 0.8B is a good start."</p>
+        <p class="hint">{if cfg!(feature = "web") {
+            "Downloads come from Hugging Face and can continue after a break. In the Edge version the AI runs inside the browser, so it is slower than in the app: Qwen 2.5 0.5B is a good start."
+        } else {
+            "Downloads come from Hugging Face and can continue after a break. On phones, Qwen 2.5 1.5B or Qwen 3.5 0.8B is a good start."
+        }}</p>
     }
 }
 
@@ -422,6 +448,54 @@ fn PersonaTab() -> impl IntoView {
                 }>"Save"</button>
                 <Show when=move || saved.get()><span class="status ok">"Saved."</span></Show>
             </div>
+            <Instructions />
+        </div>
+    }
+}
+
+/// The user's own instructions, each switched on or off (also in the Tools menu).
+#[component]
+fn Instructions() -> impl IntoView {
+    let c = ctx();
+    let new_text = RwSignal::new(String::new());
+    let add = move || {
+        let t = new_text.get_untracked().trim().to_string();
+        if t.is_empty() {
+            return;
+        }
+        let id = format!("i{}", js_sys::Date::now() as u64);
+        c.settings.update(|s| s.instructions.push(bridge::Instruction { id, text: t, on: true }));
+        c.save_settings();
+        new_text.set(String::new());
+    };
+    view! {
+        <h3 class="sub-title">"Your instructions"</h3>
+        <p class="hint">"Short rules talkdude follows in normal chats when they are switched on, like \"Always answer in Indonesian\" or \"Explain like I'm new to this\". Switch them on or off here or in Tools under the message box."</p>
+        <div class="ins-list">
+            {move || c.settings.with(|s| s.instructions.clone()).into_iter().map(|ins| {
+                let (id1, id2) = (ins.id.clone(), ins.id.clone());
+                view! {
+                    <div class="ins-item">
+                        <input type="checkbox" aria-label="Use this instruction" prop:checked=ins.on on:change=move |_| {
+                            let id = id1.clone();
+                            c.settings.update(|s| { if let Some(i) = s.instructions.iter_mut().find(|i| i.id == id) { i.on = !i.on; } });
+                            c.save_settings();
+                        } />
+                        <span class="ins-text">{ins.text.clone()}</span>
+                        <button class="icon-btn small" title="Delete" aria-label="Delete instruction" on:click=move |_| {
+                            let id = id2.clone();
+                            c.settings.update(|s| s.instructions.retain(|i| i.id != id));
+                            c.save_settings();
+                        }>{icons::trash()}</button>
+                    </div>
+                }
+            }).collect_view()}
+        </div>
+        <div class="add-row">
+            <input type="text" placeholder="Add an instruction" maxlength="2000" prop:value=move || new_text.get()
+                on:input=move |ev| new_text.set(event_target_value(&ev))
+                on:keydown=move |ev: leptos::ev::KeyboardEvent| { if ev.key() == "Enter" { add(); } } />
+            <button class="btn-primary" on:click=move |_| add()>{icons::plus()}<span>"Add"</span></button>
         </div>
     }
 }
@@ -575,7 +649,8 @@ fn Voice() -> impl IntoView {
                     on:change=move |ev| { if let Ok(v) = event_target_value(&ev).parse::<f32>() { c.settings.update(|s| s.speech_rate = v); c.save_settings(); } } />
             </label>
             <div class="form-actions">
-                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice".into(), "Hi! This is how talkdude sounds. Halo, ini suara talkdude.")>{icons::speaker()}<span>"Test voice"</span></button>
+                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice".into(), "Hi! This is how talkdude sounds in English.")>{icons::speaker()}<span>"Test English"</span></button>
+                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice".into(), "Halo! Begini suara talkdude dalam bahasa Indonesia.")>{icons::speaker()}<span>"Test Indonesian"</span></button>
             </div>
             <p class="hint">"Answers are read with your device's own voices. Tap the speaker under an answer to read it aloud; tap again to stop."</p>
         </div>
@@ -588,7 +663,11 @@ fn Data() -> impl IntoView {
     let ask = RwSignal::new(false);
     view! {
         <div class="form">
-            <p class="hint">"Everything stays on this device: chats in the app's database, keys in the system's key store."</p>
+            <p class="hint">{if cfg!(feature = "web") {
+                "Everything stays on this computer, in talkdude's own database inside Edge's private storage."
+            } else {
+                "Everything stays on this device: chats in the app's database, keys in the system's key store."
+            }}</p>
             <div class="form-actions">
                 <button class="btn-primary" on:click=move |_| {
                     spawn_local(async move {
