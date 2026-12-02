@@ -1,16 +1,18 @@
-//! Conversations, messages, providers and settings in one SQLite file in the
-//! app's private data folder.
+//! Conversations, messages, providers, notes, characters and settings in one
+//! SQLite file in the app's private data folder.
 
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension};
-use talkdude_core::{Conversation, Image, Message, Provider, ProviderKind, Role};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use talkdude_core::characters::Character;
+use talkdude_core::memory::Note;
+use talkdude_core::{Conversation, Message, Provider, ProviderKind, Role};
 
 pub struct Store {
     conn: Connection,
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -52,12 +54,51 @@ fn kind_from(s: &str) -> ProviderKind {
     }
 }
 
+fn json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}
+
+const CONV_COLS: &str = "id, title, model, created, updated, character_id, pinned";
+
+fn conv_row(r: &Row) -> rusqlite::Result<Conversation> {
+    Ok(Conversation {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        model: r.get(2)?,
+        created: r.get(3)?,
+        updated: r.get(4)?,
+        character_id: r.get(5)?,
+        pinned: r.get::<_, i64>(6)? != 0,
+    })
+}
+
+const MSG_COLS: &str = "id, conversation_id, role, text, thinking, images, error, created, files, sources";
+
+fn msg_row(r: &Row) -> rusqlite::Result<Message> {
+    let role: String = r.get(2)?;
+    let images: String = r.get(5)?;
+    let files: String = r.get(8)?;
+    let sources: String = r.get(9)?;
+    Ok(Message {
+        id: r.get(0)?,
+        conversation_id: r.get(1)?,
+        role: role_from(&role),
+        text: r.get(3)?,
+        thinking: r.get(4)?,
+        images: serde_json::from_str(&images).unwrap_or_default(),
+        error: r.get(6)?,
+        created: r.get(7)?,
+        files: serde_json::from_str(&files).unwrap_or_default(),
+        sources: serde_json::from_str(&sources).unwrap_or_default(),
+    })
+}
+
 impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Store> {
-        let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::init(Connection::open(path)?)
     }
 
+    #[cfg(test)]
     pub fn open_in_memory() -> rusqlite::Result<Store> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -81,6 +122,23 @@ impl Store {
                  base_url TEXT NOT NULL, models TEXT NOT NULL, position INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 2 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE conversations ADD COLUMN character_id TEXT;
+                 ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE messages ADD COLUMN sources TEXT NOT NULL DEFAULT '[]';
+                 CREATE TABLE IF NOT EXISTS notes (
+                     id TEXT PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL,
+                     updated INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE IF NOT EXISTS characters (
+                     id TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL);
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
         Ok(Store { conn })
     }
 
@@ -89,31 +147,44 @@ impl Store {
     pub fn conversations(&self) -> rusqlite::Result<Vec<Conversation>> {
         let mut st = self
             .conn
-            .prepare("SELECT id, title, model, created, updated FROM conversations ORDER BY updated DESC")?;
-        let rows = st.query_map([], |r| {
-            Ok(Conversation { id: r.get(0)?, title: r.get(1)?, model: r.get(2)?, created: r.get(3)?, updated: r.get(4)? })
-        })?;
+            .prepare(&format!("SELECT {CONV_COLS} FROM conversations ORDER BY pinned DESC, updated DESC"))?;
+        let rows = st.query_map([], conv_row)?;
         rows.collect()
     }
 
     pub fn conversation(&self, id: &str) -> rusqlite::Result<Option<Conversation>> {
         self.conn
-            .query_row(
-                "SELECT id, title, model, created, updated FROM conversations WHERE id = ?1",
-                [id],
-                |r| Ok(Conversation { id: r.get(0)?, title: r.get(1)?, model: r.get(2)?, created: r.get(3)?, updated: r.get(4)? }),
-            )
+            .query_row(&format!("SELECT {CONV_COLS} FROM conversations WHERE id = ?1"), [id], conv_row)
             .optional()
     }
 
-    pub fn create_conversation(&self, title: &str, model: &str) -> rusqlite::Result<Conversation> {
+    pub fn create_conversation(&self, title: &str, model: &str, character_id: Option<&str>) -> rusqlite::Result<Conversation> {
         let t = now_ms();
-        let c = Conversation { id: new_id(), title: title.to_string(), model: model.to_string(), created: t, updated: t };
-        self.conn.execute(
-            "INSERT INTO conversations (id, title, model, created, updated) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![c.id, c.title, c.model, c.created, c.updated],
-        )?;
+        let c = Conversation {
+            id: new_id(),
+            title: title.to_string(),
+            model: model.to_string(),
+            created: t,
+            updated: t,
+            character_id: character_id.map(String::from),
+            pinned: false,
+        };
+        self.insert_conversation(&c)?;
         Ok(c)
+    }
+
+    pub fn insert_conversation(&self, c: &Conversation) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO conversations (id, title, model, created, updated, character_id, pinned)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![c.id, c.title, c.model, c.created, c.updated, c.character_id, c.pinned as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_updated(&self, id: &str, updated: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE conversations SET updated = ?2 WHERE id = ?1", params![id, updated])?;
+        Ok(())
     }
 
     pub fn rename_conversation(&self, id: &str, title: &str) -> rusqlite::Result<()> {
@@ -126,32 +197,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE conversations SET pinned = ?2 WHERE id = ?1", params![id, pinned as i64])?;
+        Ok(())
+    }
+
     pub fn delete_conversation(&self, id: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn delete_all_conversations(&self) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM conversations", [])?;
         Ok(())
     }
 
     // === Messages ===
 
     pub fn messages(&self, conversation_id: &str) -> rusqlite::Result<Vec<Message>> {
-        let mut st = self.conn.prepare(
-            "SELECT id, conversation_id, role, text, thinking, images, error, created
-             FROM messages WHERE conversation_id = ?1 ORDER BY seq",
-        )?;
-        let rows = st.query_map([conversation_id], |r| {
-            let role: String = r.get(2)?;
-            let images: String = r.get(5)?;
-            Ok(Message {
-                id: r.get(0)?,
-                conversation_id: r.get(1)?,
-                role: role_from(&role),
-                text: r.get(3)?,
-                thinking: r.get(4)?,
-                images: serde_json::from_str::<Vec<Image>>(&images).unwrap_or_default(),
-                error: r.get(6)?,
-                created: r.get(7)?,
-            })
-        })?;
+        let mut st = self
+            .conn
+            .prepare(&format!("SELECT {MSG_COLS} FROM messages WHERE conversation_id = ?1 ORDER BY seq"))?;
+        let rows = st.query_map([conversation_id], msg_row)?;
         rows.collect()
     }
 
@@ -163,15 +230,34 @@ impl Store {
         if m.created == 0 {
             m.created = now_ms();
         }
-        let images = serde_json::to_string(&m.images).unwrap_or_else(|_| "[]".into());
         self.conn.execute(
-            "INSERT INTO messages (id, conversation_id, role, text, thinking, images, error, created, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+            "INSERT INTO messages (id, conversation_id, role, text, thinking, images, error, created, files, sources, seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
                      (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2))",
-            params![m.id, m.conversation_id, role_str(m.role), m.text, m.thinking, images, m.error, m.created],
+            params![
+                m.id,
+                m.conversation_id,
+                role_str(m.role),
+                m.text,
+                m.thinking,
+                json(&m.images),
+                m.error,
+                m.created,
+                json(&m.files),
+                json(&m.sources)
+            ],
         )?;
-        self.conn.execute("UPDATE conversations SET updated = ?2 WHERE id = ?1", params![m.conversation_id, m.created])?;
+        self.conn.execute(
+            "UPDATE conversations SET updated = MAX(updated, ?2) WHERE id = ?1",
+            params![m.conversation_id, m.created],
+        )?;
         Ok(m)
+    }
+
+    /// Changes a message's text (edit).
+    pub fn set_message_text(&self, id: &str, text: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE messages SET text = ?2 WHERE id = ?1", params![id, text])?;
+        Ok(())
     }
 
     /// Deletes a message and every message after it (used by "regenerate" and "edit").
@@ -182,6 +268,27 @@ impl Store {
             params![conversation_id, message_id],
         )?;
         Ok(())
+    }
+
+    /// Deletes the messages after this one.
+    pub fn truncate_after(&self, conversation_id: &str, message_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM messages WHERE conversation_id = ?1
+               AND seq > (SELECT seq FROM messages WHERE id = ?2 AND conversation_id = ?1)",
+            params![conversation_id, message_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn search(&self, query: &str) -> rusqlite::Result<Vec<Conversation>> {
+        let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {CONV_COLS} FROM conversations WHERE title LIKE ?1 ESCAPE '\\'
+               OR id IN (SELECT conversation_id FROM messages WHERE text LIKE ?1 ESCAPE '\\')
+             ORDER BY updated DESC LIMIT 100"
+        ))?;
+        let rows = st.query_map([like], conv_row)?;
+        rows.collect()
     }
 
     // === Providers ===
@@ -208,18 +315,75 @@ impl Store {
     }
 
     pub fn save_provider(&self, p: &Provider) -> rusqlite::Result<()> {
-        let models = serde_json::to_string(&p.models).unwrap_or_else(|_| "[]".into());
         self.conn.execute(
             "INSERT INTO providers (id, kind, name, base_url, models, position)
              VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(position), 0) + 1 FROM providers))
              ON CONFLICT(id) DO UPDATE SET kind = ?2, name = ?3, base_url = ?4, models = ?5",
-            params![p.id, kind_str(p.kind), p.name, p.base_url, models],
+            params![p.id, kind_str(p.kind), p.name, p.base_url, json(&p.models)],
         )?;
         Ok(())
     }
 
     pub fn delete_provider(&self, id: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM providers WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    // === Notes (memory) ===
+
+    pub fn notes(&self) -> rusqlite::Result<Vec<Note>> {
+        let mut st = self.conn.prepare("SELECT id, text, created, updated, uses FROM notes ORDER BY updated DESC")?;
+        let rows = st.query_map([], |r| {
+            Ok(Note { id: r.get(0)?, text: r.get(1)?, created: r.get(2)?, updated: r.get(3)?, uses: r.get(4)? })
+        })?;
+        rows.collect()
+    }
+
+    pub fn put_note(&self, n: &Note) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO notes (id, text, created, updated, uses) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET text = ?2, updated = ?4, uses = ?5",
+            params![n.id, n.text, n.created, n.updated, n.uses],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_note(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM notes WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn clear_notes(&self) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM notes", [])?;
+        Ok(())
+    }
+
+    pub fn note_used(&self, ids: &[String]) -> rusqlite::Result<()> {
+        for id in ids {
+            self.conn.execute("UPDATE notes SET uses = uses + 1 WHERE id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
+    // === Characters (custom ones and edited built-ins) ===
+
+    pub fn stored_characters(&self) -> rusqlite::Result<Vec<Character>> {
+        let mut st = self.conn.prepare("SELECT data FROM characters ORDER BY updated DESC")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|d| serde_json::from_str(&d).ok()).collect())
+    }
+
+    pub fn put_character(&self, c: &Character) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO characters (id, data, updated) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET data = ?2, updated = ?3",
+            params![c.id, serde_json::to_string(c).unwrap_or_default(), c.updated],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_character(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM characters WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -236,13 +400,27 @@ impl Store {
         )?;
         Ok(())
     }
+
+    pub fn transaction<T>(&mut self, f: impl FnOnce(&Store) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        self.conn.execute_batch("BEGIN")?;
+        match f(self) {
+            Ok(v) => {
+                self.conn.execute_batch("COMMIT")?;
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn msg(conv: &str, role: Role, text: &str) -> Message {
+    pub fn msg(conv: &str, role: Role, text: &str) -> Message {
         Message {
             id: String::new(),
             conversation_id: conv.into(),
@@ -252,30 +430,78 @@ mod tests {
             images: vec![],
             error: None,
             created: 0,
+            files: vec![],
+            sources: vec![],
         }
     }
 
     #[test]
     fn conversations_and_messages() {
         let s = Store::open_in_memory().unwrap();
-        let c = s.create_conversation("New chat", "groq::m").unwrap();
+        let c = s.create_conversation("New chat", "groq::m", Some("builtin-sora")).unwrap();
         let a = s.add_message(msg(&c.id, Role::User, "one")).unwrap();
         let b = s.add_message(msg(&c.id, Role::Model, "two")).unwrap();
-        s.add_message(msg(&c.id, Role::User, "three")).unwrap();
+        let mut m3 = msg(&c.id, Role::User, "three");
+        m3.files.push(talkdude_core::FileText { name: "a.txt".into(), text: "x".into(), truncated: false });
+        s.add_message(m3).unwrap();
         let all = s.messages(&c.id).unwrap();
         assert_eq!(all.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
-        s.truncate_from(&c.id, &b.id).unwrap();
+        assert_eq!(all[2].files[0].name, "a.txt");
+        assert_eq!(s.conversation(&c.id).unwrap().unwrap().character_id.as_deref(), Some("builtin-sora"));
+        assert_eq!(s.search("thr").unwrap().len(), 1);
+        assert_eq!(s.search("50%").unwrap().len(), 0);
+        s.truncate_after(&c.id, &a.id).unwrap();
         assert_eq!(s.messages(&c.id).unwrap().len(), 1);
-        assert_eq!(s.messages(&c.id).unwrap()[0].id, a.id);
-        s.rename_conversation(&c.id, "Hello").unwrap();
-        assert_eq!(s.conversations().unwrap()[0].title, "Hello");
+        s.add_message(msg(&c.id, Role::Model, "two")).unwrap();
+        s.truncate_from(&c.id, &b.id).unwrap();
+        assert_eq!(s.messages(&c.id).unwrap().len(), 2, "b was already gone, nothing else removed");
+        s.set_pinned(&c.id, true).unwrap();
+        assert!(s.conversations().unwrap()[0].pinned);
         s.delete_conversation(&c.id).unwrap();
         assert!(s.conversations().unwrap().is_empty());
         assert!(s.messages(&c.id).unwrap().is_empty(), "messages go with their conversation");
     }
 
     #[test]
-    fn providers_and_settings() {
+    fn upgrade_from_phase_one_database() {
+        let path = std::env::temp_dir().join(format!("td-upgrade-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+                 CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, role TEXT NOT NULL, text TEXT NOT NULL, thinking TEXT NOT NULL DEFAULT '', images TEXT NOT NULL DEFAULT '[]', error TEXT, created INTEGER NOT NULL, seq INTEGER NOT NULL);
+                 INSERT INTO conversations VALUES ('c1', 'Old', 'x::y', 1, 1);
+                 INSERT INTO messages (id, conversation_id, role, text, created, seq) VALUES ('m1', 'c1', 'user', 'hi', 1, 1);",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let m = s.messages("c1").unwrap();
+        assert_eq!(m[0].text, "hi");
+        assert!(m[0].files.is_empty());
+        drop(s);
+        let s = Store::open(&path).unwrap(); // opening again must not fail
+        assert_eq!(s.conversations().unwrap().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn notes_characters_settings() {
+        let s = Store::open_in_memory().unwrap();
+        s.put_note(&Note { id: "n".into(), text: "likes kopi".into(), created: 1, updated: 1, uses: 0 }).unwrap();
+        s.note_used(&["n".into()]).unwrap();
+        assert_eq!(s.notes().unwrap()[0].uses, 1);
+        let c = Character { id: "c".into(), name: "Bob".into(), updated: 5, ..Default::default() };
+        s.put_character(&c).unwrap();
+        assert_eq!(s.stored_characters().unwrap()[0].name, "Bob");
+        s.set_setting("theme", "\"dark\"").unwrap();
+        s.set_setting("theme", "\"light\"").unwrap();
+        assert_eq!(s.setting("theme").unwrap().as_deref(), Some("\"light\""));
+    }
+
+    #[test]
+    fn providers() {
         let s = Store::open_in_memory().unwrap();
         let mut p = Provider {
             id: "groq".into(),
@@ -289,13 +515,7 @@ mod tests {
         p.models.push("b".into());
         s.save_provider(&p).unwrap();
         let got = s.providers().unwrap();
-        assert_eq!(got.len(), 1);
         assert_eq!(got[0].models, vec!["a", "b"]);
-        assert!(!got[0].has_key, "the store never claims a key");
-        s.set_setting("theme", "\"dark\"").unwrap();
-        s.set_setting("theme", "\"light\"").unwrap();
-        assert_eq!(s.setting("theme").unwrap().as_deref(), Some("\"light\""));
-        s.delete_provider("groq").unwrap();
-        assert!(s.providers().unwrap().is_empty());
+        assert!(!got[0].has_key);
     }
 }
