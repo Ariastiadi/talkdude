@@ -1,8 +1,14 @@
 //! talkdude core: everything that is the same in the app backend and the UI.
 
+pub mod characters;
+pub mod device;
 pub mod markdown;
+pub mod memory;
+pub mod web;
 pub mod presets;
+pub mod prompt;
 pub mod protocol;
+pub mod speech;
 pub mod types;
 
 #[cfg(feature = "net")]

@@ -177,6 +177,80 @@ pub async fn list_models(client: &reqwest::Client, ep: &Endpoint<'_>, free_only:
     Ok(crate::protocol::parse_models(ep.kind, &body, free_only))
 }
 
+// === Web ===
+
+/// Downloads a page as text (at most 1.5 MB, 9 seconds).
+pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<(String, String), String> {
+    let resp = client
+        .get(url)
+        .header("User-Agent", crate::web::USER_AGENT)
+        .header("Accept", "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5")
+        .header("Accept-Language", "en,id;q=0.8")
+        .timeout(Duration::from_secs(9))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let ctype = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut body: Vec<u8> = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        body.extend_from_slice(&chunk);
+        if body.len() > 1_500_000 {
+            break;
+        }
+    }
+    Ok((String::from_utf8_lossy(&body).into_owned(), ctype))
+}
+
+/// Readable text of a web page (None for files like PDFs and pictures).
+pub async fn page_text(client: &reqwest::Client, url: &str, max_chars: usize) -> Option<(String, String)> {
+    let (body, ctype) = get_text(client, url).await.ok()?;
+    if ["pdf", "image", "audio", "video", "zip", "octet"].iter().any(|k| ctype.contains(k)) {
+        return None;
+    }
+    let looks_html = ctype.contains("html") || body.trim_start().get(..15).map(|s| s.to_ascii_lowercase().starts_with("<!doctype") || s.to_ascii_lowercase().starts_with("<html")).unwrap_or(false);
+    let (title, text) = if looks_html { crate::web::html_to_text(&body) } else { (url.to_string(), body) };
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some((if title.is_empty() { url.to_string() } else { title }, text.chars().take(max_chars).collect()))
+}
+
+/// Searches the web: DuckDuckGo, its lite page, then Wikipedia (English, Indonesian).
+pub async fn search(client: &reqwest::Client, query: &str) -> Vec<crate::web::Hit> {
+    use crate::web::*;
+    if let Ok((html, _)) = get_text(client, &duckduckgo_url(query)).await {
+        let h = parse_duckduckgo(&html);
+        if !h.is_empty() {
+            return h;
+        }
+    }
+    if let Ok((html, _)) = get_text(client, &duckduckgo_lite_url(query)).await {
+        let h = parse_duckduckgo_lite(&html);
+        if !h.is_empty() {
+            return h;
+        }
+    }
+    for lang in ["en", "id"] {
+        if let Ok((json, _)) = get_text(client, &wikipedia_url(query, lang)).await {
+            let h = parse_wikipedia(&json, lang);
+            if !h.is_empty() {
+                return h;
+            }
+        }
+    }
+    vec![]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

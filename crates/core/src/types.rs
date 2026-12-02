@@ -57,7 +57,31 @@ pub struct Turn {
     pub images: Vec<Image>,
 }
 
-/// What the UI asks the backend to send.
+/// Text read from an attached document (PDF, Word, text, code).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileText {
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// What the UI asks the backend to answer (the backend reads the chat itself).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerOptions {
+    /// Composite model id ("providerId::model" or "device::<key>").
+    pub model: String,
+    /// Search the web before answering.
+    #[serde(default)]
+    pub web: bool,
+    /// On-device thinking models: think first (slower, better).
+    #[serde(default)]
+    pub think: bool,
+}
+
+/// A request to a cloud provider (built by the backend).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRequest {
@@ -87,6 +111,12 @@ pub enum StreamEvent {
     Usage(Usage),
     /// Something the user should know that is not an error (e.g. pictures were skipped).
     Notice(String),
+    /// What the app is doing before the answer starts ("Searching the web…").
+    Status(String),
+    /// Web pages the answer used.
+    Sources(Vec<crate::web::Source>),
+    /// A memory change ("Saved to memory: …").
+    Memory(String),
     Error(String),
     Done,
 }
@@ -101,6 +131,11 @@ pub struct Conversation {
     pub model: String,
     pub created: i64,
     pub updated: i64,
+    /// Character this chat is with.
+    #[serde(default)]
+    pub character_id: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 /// A saved message.
@@ -119,6 +154,10 @@ pub struct Message {
     #[serde(default)]
     pub error: Option<String>,
     pub created: i64,
+    #[serde(default)]
+    pub files: Vec<FileText>,
+    #[serde(default)]
+    pub sources: Vec<crate::web::Source>,
 }
 
 /// Separator in composite model ids: "providerId::model".
