@@ -10,11 +10,9 @@ distributed under the GPL-3.0-or-later.
 
 ## Third-party assets
 
-- **Doto** dot-matrix font (subset, embedded in `src/theme.css`) — Copyright 2024
+- **Doto** dot-matrix font (subset, embedded in `ui/assets/theme.css`) — Copyright 2024
   The Doto Project Authors (https://github.com/oliverlalan/Doto), SIL Open Font
   License 1.1.
-- **Material Symbols Rounded** icon font (subset to the icons the app uses, `public/fonts/`) —
-  Copyright Google LLC, Apache License 2.0 (https://github.com/google/material-design-icons).
 
 ## Original Lumi AI license (MIT)
 
@@ -42,27 +40,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## wllama and llama.cpp
+## On-device AI
 
-On-device models run with [wllama](https://github.com/ngxson/wllama) (MIT, © 2024 Xuan Son Nguyen), a WebAssembly build of [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT, © The ggml authors). Their WebAssembly binary is bundled with the app.
+The app runs on-device models with [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT, © The ggml authors) through [llama-cpp-2](https://github.com/utilityai/llama-cpp-rs) (MIT or Apache-2.0). The Edge version runs them with [candle](https://github.com/huggingface/candle) (MIT or Apache-2.0, © Hugging Face) compiled to WebAssembly.
 
 Model weights are not bundled. They are downloaded on request from Hugging Face and keep their own licenses: Qwen 2.5 (Apache-2.0) and Llama 3.2 (Llama 3.2 Community License, "Built with Llama").
 
-## PDF.js
-
-PDF text is read with [PDF.js](https://github.com/mozilla/pdf.js) by Mozilla and contributors, licensed under the Apache License 2.0. It is loaded only when you attach a PDF.
-
-## Voice: Transformers.js, ONNX Runtime and Whisper
-
-Voice input uses [Transformers.js](https://github.com/huggingface/transformers.js) (Apache License 2.0, © Hugging Face) with [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (MIT License, © Microsoft Corporation). The JavaScript is bundled with the app; the ONNX Runtime WebAssembly file is downloaded from the jsDelivr CDN on first use and checked against a built-in SHA-256 hash.
-
-The speech model is OpenAI's [Whisper](https://github.com/openai/whisper) (MIT License, © OpenAI), in the ONNX conversions published by [onnx-community](https://huggingface.co/onnx-community) on Hugging Face. It is not bundled; it is downloaded when you turn on voice input.
-
 The idea of combining speech input, pictures and spoken answers came from [abuhanifah86/multimodal-AI](https://github.com/abuhanifah86/multimodal-AI) (Whisper + LLaVA + gTTS); no code was taken from it.
-
-## Pyodide
-
-The **Run** button for Python code uses [Pyodide](https://github.com/pyodide/pyodide) (Mozilla Public License 2.0). It is not bundled with talkdude: it is downloaded from the jsDelivr CDN the first time you run Python code.
 
 ## Qwen 3.5
 
@@ -75,3 +59,5 @@ talkdude 2's screen and app core use these Rust libraries, each under its own li
 Voice input in talkdude 2 uses [candle](https://github.com/huggingface/candle) (MIT or Apache-2.0, © Hugging Face) to run OpenAI's [Whisper](https://github.com/openai/whisper) (MIT License, © OpenAI). The app includes Whisper's multilingual vocabulary (from the openai-whisper package) and the mel filter bank from candle's Whisper example. The models are downloaded when you choose them: Whisper tiny in the quantized GGUF build published by [lmz/candle-whisper](https://huggingface.co/lmz/candle-whisper), and Whisper base from [openai/whisper-base](https://huggingface.co/openai/whisper-base).
 
 The **Run** button for JavaScript code in talkdude 2 uses the [Boa](https://github.com/boa-dev/boa) engine (MIT or Unlicense). Character cards are read and written with [base64](https://github.com/marshallpierce/rust-base64) (MIT or Apache-2.0).
+
+Math in answers is turned into MathML with [latex2mathml](https://github.com/osanshouo/latex2mathml) (MIT). The Edge version keeps its data with SQLite through [sqlite-wasm-rs and sqlite-wasm-vfs](https://github.com/Spxg/sqlite-wasm-rs) (MIT; SQLite is public domain) and reads model tokenizers with [fancy-regex](https://github.com/fancy-regex/fancy-regex) (MIT). Whisper's log-mel spectrogram in `crates/app/src/mel.rs` follows candle's implementation (MIT or Apache-2.0), itself after whisper.cpp (MIT).

@@ -5,7 +5,7 @@
 <h1 align="center">talkdude</h1>
 
 <p align="center">
-  A free, private AI chat companion for Android, Windows and Linux.<br/>
+  A free, private AI chat companion for Android, Windows, Mac and Linux.<br/>
   No account. No chat limits. Works offline.
 </p>
 
@@ -19,7 +19,7 @@
 >
 > Voice comes along too: speak instead of typing, hands-free voice chat and answers read aloud. Speech recognition is now Whisper running in Rust on your device.
 >
-> Also back in 2.0: swipe between answer versions, a Run button for JavaScript code, chat export, full backup and restore, and Character Card import and export. (Running Python code from 1.x is not in 2.0.)
+> Everything from talkdude 1 is back: the "Create a Chat AI" character creator, Tools (web search, thinking levels, Gemini code execution, your own instructions), switching to another model when one hits its limit, answer versions, editing answers, pinning to memory, math and coloured code, pictures made by Gemini, voice chat with the camera, backup and Character Cards. The Windows Edge version is Rust too now. (Running Python code from 1.x is not back yet; JavaScript runs.)
 
 <p align="center">
   <img src="docs/screenshots/welcome.png" width="200" alt="Choose how talkdude thinks" />
@@ -44,12 +44,14 @@ Your chats are stored only on your device. talkdude has no server of its own.
 - **The built-in AI can see.** Add picture support to a Qwen 3.5 model (one extra download) and attach a photo, fully offline. Qwen 3.5 can also **Think** before answering.
 - **Many providers in one model picker.** Gemini and Gemma, Claude, OpenAI, Groq, OpenRouter (free models), DeepSeek, Mistral, Ollama, or any OpenAI-compatible server.
 - **Memory, like ChatGPT, Gemini and Claude.** talkdude learns what you tell it about yourself and you can say it out loud: *“save to memory: I live in Bandung”*, *“ingat ya, aku suka kopi”*, *“forget that”*. The relevant notes go to the AI in every chat. See, search, edit or delete everything in Settings → Memory.
-- **Files, links and web search for every AI.** Attach pictures, PDF, Word (.docx), text and code files; they are read on your device. Links in your message are opened, and the **Web** switch searches DuckDuckGo (with DuckDuckGo Lite and Wikipedia as backups). Answers list their sources.
-- **Voice for every AI.** Tap the mic to speak instead of typing, or the wave button for a hands-free **voice chat**: talkdude listens, sends what you said, reads the answer and listens again. Speech is turned into text on your device by OpenAI's Whisper running in Rust ([candle](https://github.com/huggingface/candle)); Indonesian and English are detected automatically. Pick Whisper tiny (42 MB) or base (290 MB, better Indonesian) in Settings → Voice. Answers can be read aloud with your device's own voices.
-- **Characters.** Chat with built-in characters (Sora, Captain Reyes, Arfa, Detective Lin…) or make your own. Built-ins can be edited and reset. Import Character Card V2/V3 files (JSON or PNG, as used by SillyTavern and Chub) and export your own as cards.
-- **Your style.** Tell talkdude your name and how it should answer (Settings → You & style).
-- **Chats.** Search, pin, rename and delete chats; edit your last message or have the answer written again, then flip between the versions with ‹ ›. Save a chat as a Markdown file with the export button.
-- **Code.** Code in answers has a Copy button, and JavaScript also has **Run**: it runs inside the app in a sandbox (the [Boa](https://boajs.dev) engine) with no access to your files, the network or the app.
+- **Files, links and web search for every AI.** Attach pictures, PDF, Word (.docx), text and code files; they are read on your device. Links in your message are opened, and **Tools → Web search** searches DuckDuckGo (with DuckDuckGo Lite and Wikipedia as backups); Gemini searches Google itself. Answers list their sources.
+- **Tools under the message box.** Web search, **Think first** (with Low / Medium / High for Gemini 3), Gemini **code execution** (it writes and runs Python to work things out), and your own instructions, each switched on with one tap.
+- **Keeps going.** When a model hits its limit, another of your models answers (you can turn this off). The Gemini content filter can be switched off in Settings (18+).
+- **Voice for every AI.** Tap the mic to speak instead of typing, or the wave button for a hands-free **voice chat**: talkdude listens, sends what you said, reads the answer and listens again. Turn on the camera in voice chat and the AI also sees what you show it. Speech is turned into text on your device by OpenAI's Whisper running in Rust ([candle](https://github.com/huggingface/candle)); Indonesian and English are detected automatically. Pick Whisper tiny (42 MB) or base (290 MB, better Indonesian) in Settings → Voice. Answers can be read aloud with your device's own voices.
+- **Characters.** Chat with built-in characters (Sora, Captain Reyes, Arfa, Detective Lin…) or **Create a Chat AI** in three steps: a photo or emoji, personality traits, how they talk and what they are to you, then the first message. Built-ins can be edited and reset. Import Character Card V2/V3 files (JSON or PNG, as used by SillyTavern and Chub) and export your own as cards.
+- **Your style.** Tell talkdude your name, how it should answer, and add your own instructions to switch on and off (Settings → You & style).
+- **Chats.** Search, pin, rename and delete chats (one by one or several at once); edit your last message or have the answer written again and flip between the versions with ‹ ›; edit an answer or pin it to memory. Save a chat as a Markdown file with the export button.
+- **Code and math.** Code in answers is coloured and has a Copy button; JavaScript also has **Run**, inside the app in a sandbox (the [Boa](https://boajs.dev) engine) with no access to your files, the network or the app. Math ($…$) is shown as real formulas. Pictures made by Gemini image models can be saved with one tap.
 - **Backup.** Settings → Data → *Back up everything* saves your chats, memory, characters and settings (never your API keys) to one file in Downloads; *Restore a backup* brings them back on any device, also from talkdude 1 backups.
 - **No chat limits.** talkdude never counts your messages.
 - **Nothing-inspired look.** Black and white, a single red dot, dot-matrix headings. Dark, light or follow the system.
@@ -62,7 +64,7 @@ Your chats are stored only on your device. talkdude has no server of its own.
 - On-device models run entirely on your device. After the one-time download from Hugging Face, nothing you type leaves the device.
 - When you use a cloud provider, your messages go straight from the app to that provider with your own key, under that provider's privacy policy.
 - Voice input never leaves your device: Whisper turns it into text on the device and only the text goes to the AI you chose. The microphone is on only while the mic button or voice chat is active.
-- Web search is off until you switch it on. When on, the words you search for are sent to DuckDuckGo (or Wikipedia).
+- Web search is off until you switch it on. When on, the words you search for are sent to DuckDuckGo (or Wikipedia); Gemini models search with Google instead.
 - No ads, no trackers, no analytics. The code is open for anyone to check.
 
 ## Install
@@ -84,7 +86,7 @@ Download from [Releases](https://github.com/Ariastiadi/talkdude/releases/latest)
 | Platform | Files |
 |----------|-------|
 | Windows  | `.exe` installer or `.msi` |
-| Windows with Smart App Control | `talkdude-windows-edge-setup.zip`: unzip it and run the setup. It runs talkdude in Microsoft Edge, so Smart App Control doesn't block it, and needs no admin rights. This version is still talkdude 1.6 (its built-in AI is slower and can't see pictures). |
+| Windows with Smart App Control | `talkdude-windows-edge-setup.zip`: unzip it and run the setup. It runs talkdude inside Microsoft Edge, so Smart App Control doesn't block it, and needs no admin rights. Same Rust app, compiled to WebAssembly; its on-device AI is slower than the app's and can't see pictures. Chats from talkdude 1 for Edge move over on the first start. |
 | Mac (Apple Silicon) | `talkdude-macos-arm64.dmg`. It isn't signed with an Apple developer ID yet: the first time, right-click the app → **Open**. |
 | Linux    | `.AppImage`, `.deb` or `.rpm` |
 
@@ -94,7 +96,7 @@ Download from [Releases](https://github.com/Ariastiadi/talkdude/releases/latest)
 
 ## Getting started
 
-1. Open talkdude and choose **AI on this device** (free, no key) or **Add AI provider** and paste a free key (for example a [Gemini API key](https://aistudio.google.com/app/apikey)).
+1. Open talkdude and choose **On-device AI → Download and start** (free, no key), or paste a free [Gemini API key](https://aistudio.google.com/app/apikey) and tap **Start**.
 2. More providers: **Settings → AI providers**, pick one (Groq, OpenRouter, Claude, …), paste your key, then **Test & get models**.
 3. Switch models any time from the model picker at the top.
 
@@ -115,7 +117,15 @@ D4:5F:DB:5A:21:66:FB:3A:D6:0D:0D:3E:70:E6:66:AD:67:49:58:EF:27:D4:4A:81:F9:02:B4
 
 ## Build from source
 
-talkdude 2 is written in Rust: the screen is [Leptos](https://leptos.dev/) compiled to WebAssembly (`ui/`), the shared logic (providers, streaming, memory, web search, safe Markdown) is in `crates/core`, and the app side is [Tauri v2](https://v2.tauri.app/) (`src-tauri`: SQLite storage, key store, on-device AI with [llama.cpp](https://github.com/ggml-org/llama.cpp), document reading). You need [Rust](https://www.rust-lang.org/) with the `wasm32-unknown-unknown` target, [Trunk](https://trunkrs.dev/), [Bun](https://bun.sh/) (for the Tauri CLI) and, for Android, the Android SDK and NDK.
+talkdude is written in Rust:
+
+- `ui/`: the screen, [Leptos](https://leptos.dev/) compiled to WebAssembly.
+- `crates/core`: providers, streaming, memory, web search, safe Markdown with code colours and math.
+- `crates/app`: the app backend (SQLite, answers, learning, backup, documents, Run, Whisper), shared by both versions below.
+- `src-tauri`: the app for Android, Windows, macOS and Linux ([Tauri v2](https://v2.tauri.app/), key store, on-device AI with [llama.cpp](https://github.com/ggml-org/llama.cpp)).
+- `web/`: the Edge version's backend, running in a worker (SQLite in the browser's private storage, on-device AI with [candle](https://github.com/huggingface/candle)). `windows-edge/` packs it as an Edge extension with an installer.
+
+You need [Rust](https://www.rust-lang.org/) with the `wasm32-unknown-unknown` target, [Trunk](https://trunkrs.dev/), [Bun](https://bun.sh/) (for the Tauri CLI), clang (for SQLite in the Edge version) and, for Android, the Android SDK and NDK.
 
 ```bash
 rustup target add wasm32-unknown-unknown && cargo install trunk
@@ -123,11 +133,10 @@ bun install
 bun run tauri dev                 # development build
 bun run tauri build               # desktop release build
 bun run tauri android build --apk # Android
+bash scripts/build-edge.sh windows-edge/talkdude-edge  # Edge version
 ```
 
-Tests: `cargo test --manifest-path crates/core/Cargo.toml --features net`, `cargo test --manifest-path src-tauri/Cargo.toml --lib app::`, and after `trunk build --release` in `ui/`, `node tests/rust-ui.mjs ui/dist` (the screen with a stand-in backend). GitHub Actions runs them and builds every platform on each push to `main`. When the `version` in `src-tauri/tauri.conf.json` has no release yet, a new GitHub Release is published.
-
-The talkdude 1 web app (SolidJS, `src/`) is still in the repository: it is used for the Windows Edge version and for moving data to talkdude 2.
+Tests: `cargo test` in `crates/core` (with `--features net`) and `crates/app`; after `trunk build --release` in `ui/`, `node tests/rust-ui.mjs ui/dist` (the screen with a stand-in backend); and `node tests/edge.mjs windows-edge/talkdude-edge` (the real backend inside the Edge extension, in Chromium). GitHub Actions runs them and builds every platform on each push to `main`. When the `version` in `src-tauri/tauri.conf.json` has no release yet, a new GitHub Release is published.
 
 ## License
 

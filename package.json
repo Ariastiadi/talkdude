@@ -1,47 +1,17 @@
 {
   "name": "talkdude",
-  "version": "1.6.1",
-  "description": "talkdude - multi-provider AI chat companion (Gemini, Claude, OpenAI, Groq, ...) for Android, Windows and Linux",
+  "version": "2.0.1",
+  "private": true,
+  "description": "talkdude - multi-provider AI chat companion (Gemini, Claude, OpenAI, Groq, ...) for Android, Windows, Linux and macOS, written in Rust",
   "type": "module",
   "scripts": {
-    "start": "vite",
-    "dev": "vite",
-    "build": "vite build",
-    "serve": "vite preview",
     "tauri": "tauri",
-    "typecheck": "tsc --noEmit -p .",
-    "test": "bun test tests/unit",
-    "test:e2e": "node tests/e2e.mjs"
+    "test": "node tests/rust-ui.mjs ui/dist",
+    "test:edge": "node tests/edge.mjs windows-edge/talkdude-edge"
   },
   "license": "GPL-3.0-or-later",
-  "dependencies": {
-    "@google/genai": "2.0.0",
-    "@huggingface/transformers": "4.3.1",
-    "@material/web": "2.4.1",
-    "@tauri-apps/api": "2.10.1",
-    "@tauri-apps/plugin-fs": "2.5.1",
-    "@tauri-apps/plugin-http": "2.5.7",
-    "@tauri-apps/plugin-opener": "2.5.3",
-    "@types/katex": "0.16.8",
-    "@types/markdown-it": "14.1.2",
-    "@wllama/wllama": "3.8.1",
-    "dexie": "4.3.0",
-    "highlight.js": "11.11.1",
-    "katex": "0.16.28",
-    "markdown-it": "14.1.1",
-    "markdown-it-mark": "4.0.0",
-    "markdown-it-sub": "2.0.0",
-    "markdown-it-sup": "2.0.0",
-    "pdfjs-dist": "4.10.38",
-    "solid-js": "1.9.11",
-    "tauri-plugin-android-fs-api": "28.1.0"
-  },
   "devDependencies": {
     "@tauri-apps/cli": "2.10.0",
-    "@wllama/wllama-compat": "3.8.1",
-    "playwright": "1.63.0",
-    "typescript": "5.6.3",
-    "vite": "6.4.1",
-    "vite-plugin-solid": "2.11.10"
+    "playwright": "1.63.0"
   }
 }
