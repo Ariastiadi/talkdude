@@ -1,0 +1,23 @@
+[package]
+name = "talkdude-core"
+version = "2.0.0-alpha.1"
+description = "talkdude core: providers, streaming, markdown (shared by the app backend and the Rust UI)"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+default = []
+# Native HTTP streaming (used by the Tauri backend, not by the WebAssembly UI).
+net = ["dep:reqwest", "dep:futures-util", "dep:tokio"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+reqwest = { version = "0.12.28", optional = true, default-features = false, features = ["stream", "rustls-tls"] }
+futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
+tokio = { version = "1", optional = true, features = ["sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
