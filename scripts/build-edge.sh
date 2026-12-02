@@ -26,5 +26,14 @@ open(p, "w", encoding="utf-8").write(html)
 PY
 
 cp windows-edge/extension/* "$OUT/app/"
+# The extension's version follows the app's.
+python3 - "$OUT/app/manifest.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+version = json.load(open("src-tauri/tauri.conf.json", encoding="utf-8"))["version"]
+m = json.load(open(p, encoding="utf-8"))
+m["version"] = version
+json.dump(m, open(p, "w", encoding="utf-8"), indent=2)
+PY
 cp windows-edge/launcher.html "$OUT/index.html"
 ls -la "$OUT" "$OUT/app"
