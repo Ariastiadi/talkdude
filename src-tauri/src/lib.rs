@@ -1,3 +1,4 @@
+mod app;
 mod llm;
 mod llm_core;
 
@@ -17,6 +18,7 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            app::init(app.handle())?;
             let mut window_builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -48,6 +50,22 @@ pub fn run() {
             llm::llm_chat,
             llm::llm_stop,
             llm::llm_info,
+            app::td_providers,
+            app::td_provider_save,
+            app::td_provider_delete,
+            app::td_provider_models,
+            app::td_settings,
+            app::td_settings_save,
+            app::td_conversations,
+            app::td_messages,
+            app::td_conversation_create,
+            app::td_conversation_rename,
+            app::td_conversation_model,
+            app::td_conversation_delete,
+            app::td_message_add,
+            app::td_messages_truncate,
+            app::td_chat,
+            app::td_chat_stop,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
