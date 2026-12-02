@@ -119,7 +119,8 @@ const mock = () => {
       case "td_chat": {
         const ch = a.onEvent;
         const opt = a.options;
-        const turns = db.msgs.filter((m) => m.conversationId === a.conversationId);
+        let turns = db.msgs.filter((m) => m.conversationId === a.conversationId);
+        if (opt.replace) turns = turns.slice(0, turns.findIndex((m) => m.id === opt.replace));
         db.lastRequest = { options: opt, turns, now: a.now };
         const [pid] = opt.model.split("::");
         if (pid !== "device" && !db.keys[pid]) { ch.onmessage({ type: "error", value: "Groq: add an API key in Settings first." }); ch.onmessage({ type: "done" }); throw "Groq: add an API key in Settings first."; }
@@ -135,6 +136,7 @@ const mock = () => {
         }
         const pieces = last.includes("slow")
           ? Array.from({ length: 40 }, (_, i) => `word${i} `)
+          : last.includes("code please") ? ["Try this:\n\n```js\nconst xs = [1, 2, 3];\nconsole.log(xs.map(x => x * 2).join(','));\n```\n\n```js\nnope(\n```\n"]
           : ["Hello! Here is **bo", "ld** text, ", "<img src=x onerror=\"window.__xss=1\"> ", "and [a link](https://example.com).", `\n\nRun ${db.calls.filter((c) => c === "td_chat").length}`];
         ch.onmessage({ type: "thinking", value: "Let me think." });
         let text = "";
@@ -146,10 +148,46 @@ const mock = () => {
         }
         ch.onmessage({ type: "done" });
         if (r.stop && !text) return null;
-        const m = { id: id(), conversationId: a.conversationId, role: "model", text, thinking: "Let me think.", images: [], error: null, created: Date.now(), files: [], sources };
+        if (opt.replace) {
+          const old = db.msgs.find((x) => x.id === opt.replace);
+          if (!old.variants || !old.variants.length) old.variants = [{ text: old.text, thinking: old.thinking, sources: old.sources, error: old.error }];
+          old.variants.push({ text, thinking: "Let me think.", sources, error: null });
+          Object.assign(old, { text, thinking: "Let me think.", sources, error: null, variant: old.variants.length - 1 });
+          return old;
+        }
+        const m = { id: id(), conversationId: a.conversationId, role: "model", text, thinking: "Let me think.", images: [], error: null, created: Date.now(), files: [], sources, variants: [], variant: 0 };
         db.msgs.push(m);
         return m;
       }
+      case "td_message_variant": {
+        const m = db.msgs.find((x) => x.id === a.messageId);
+        if (a.index < m.variants.length) { m.variants[m.variant] = { text: m.text, thinking: m.thinking, sources: m.sources, error: m.error }; Object.assign(m, m.variants[a.index]); m.variant = a.index; }
+        return m;
+      }
+      case "td_run_code": {
+        if (!["js", "javascript"].includes(a.language)) throw "Only JavaScript can be run in talkdude 2.";
+        const out = []; const log = (...x) => out.push(x.join(" "));
+        try { new Function("console", a.code)({ log }); return { output: out.join("\n"), error: null }; }
+        catch (e) { return { output: out.join("\n"), error: String(e) }; }
+      }
+      case "td_export_chat": db.exported = a.conversationId; return "/home/u/Downloads/chat.md";
+      case "td_backup": return "/home/u/Downloads/talkdude-backup-2026-12-02.json";
+      case "td_restore": {
+        const b = JSON.parse(a.data);
+        if (b.app !== "talkdude") throw "This file is not a talkdude backup.";
+        for (const c of b.conversations) if (!db.convs.some((x) => x.id === c.id)) db.convs.push(c);
+        db.msgs.push(...b.messages.filter((m) => !db.msgs.some((x) => x.id === m.id)));
+        return { conversations: b.conversations.length, notes: b.notes.length, characters: b.characters.length };
+      }
+      case "td_character_import": {
+        const card = JSON.parse(atob(a.data));
+        const d = card.data || card;
+        if (!d.name) throw "This file is not a character card.";
+        const c = { id: id(), name: d.name, avatar: a.avatar || "🙂", tagline: d.creator_notes || "", personality: d.description || "", scenario: d.scenario || "", greeting: d.first_mes || "", exampleDialogue: "", tags: [], builtIn: false, customized: false, updated: Date.now() };
+        db.chars.push(c);
+        return c;
+      }
+      case "td_character_export": db.exportedChar = a.id; return "/home/u/Downloads/card.json";
       case "plugin:window|show": return null;
       case "plugin:opener|open_url": db.opened.push(a.url); return null;
       default: throw `unknown command ${cmd}`;
@@ -239,6 +277,19 @@ async function run(viewport) {
   await page.click(".regen-btn");
   await page.waitForSelector(".msg.model:not(.live) >> text=Run 2");
   check("regenerate", (await page.$$(".msg.model:not(.live)")).length === 1);
+  check("regenerate keeps the old answer", (await page.textContent(".variant-count")) === "2/2");
+  check("regenerate sends history without the old answer", await page.evaluate(() => __db.lastRequest.turns.length === 1 && !!__db.lastRequest.options.replace));
+  await page.click('[aria-label="Previous version"]');
+  await page.waitForSelector(".msg.model:not(.live) >> text=Run 1");
+  check("swipe back to first answer", (await page.textContent(".variant-count")) === "1/2");
+  await page.click('[aria-label="Next version"]');
+  await page.waitForSelector(".msg.model:not(.live) >> text=Run 2");
+  check("swipe forward", true);
+
+  // Export this chat.
+  await page.click(".export-btn");
+  await page.waitForSelector(".toast >> text=Downloads/chat.md");
+  check("chat exported", await page.evaluate(() => !!__db.exported));
 
   // Second turn keeps history.
   await page.fill(".composer textarea", "And again");
@@ -247,6 +298,24 @@ async function run(viewport) {
   const turns = (await page.evaluate(() => __db.lastRequest)).turns.filter((t) => !t.error);
   if (process.env.SHOT_DESKTOP) await page.screenshot({ path: process.env.SHOT_DESKTOP });
   check("history sent in order", turns.map((t) => t.role).join(",") === "user,model,user", turns.map((t) => t.role).join(","));
+
+  // Code blocks: copy and run JavaScript.
+  await page.fill(".composer textarea", "code please");
+  await page.click(".send-btn");
+  await page.waitForSelector(".msg.model:not(.live) .code");
+  check("code block has a bar", (await page.textContent(".msg.model:not(.live) .code-lang")) === "js");
+  await page.click(".msg.model:not(.live) .code >> nth=0 >> [data-act=run]");
+  await page.waitForSelector(".code-out:not([hidden]) >> text=2,4,6");
+  check("run shows output", true);
+  await page.click(".msg.model:not(.live) .code >> nth=1 >> [data-act=run]");
+  await page.waitForSelector(".code-out.bad");
+  check("run shows the error", (await page.textContent(".code-out.bad")).length > 3);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.click(".msg.model:not(.live) .code >> nth=0 >> [data-act=copy]");
+  await page.waitForTimeout(150);
+  const copied = await page.evaluate(() => navigator.clipboard.readText().catch(() => ""));
+  check("copy code", copied.includes("xs.map"), copied.slice(0, 40));
+  if (process.env.SHOT_CODE) await page.screenshot({ path: process.env.SHOT_CODE });
 
   // Stop while streaming.
   await page.fill(".composer textarea", "please be slow");
@@ -394,6 +463,36 @@ async function run(viewport) {
   await page.click(".voice-close");
   await page.waitForSelector(".voice-chat", { state: "detached" });
   check("voice chat closes", true);
+
+  // Backup and restore.
+  await page.click(".side-settings");
+  await page.click(".tab >> text=Data");
+  await page.click("text=Back up everything");
+  await page.waitForSelector(".toast >> text=Backup saved");
+  check("backup saved", true);
+  const backup = { app: "talkdude", version: 2, exportedAt: 1, conversations: [{ id: "bk1", title: "From backup", model: "x::y", created: 1, updated: 1, characterId: null, pinned: false }],
+    messages: [{ id: "bkm", conversationId: "bk1", role: "user", text: "restored hi", thinking: "", images: [], error: null, created: 1, files: [], sources: [], variants: [], variant: 0 }], notes: [], characters: [], persona: null, systemPrompt: "", providers: [] };
+  await page.setInputFiles(".dialog input[type=file]", { name: "b.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(backup)) });
+  await page.waitForSelector(".toast >> text=Restored 1 chats");
+  await page.waitForSelector(".conv-title >> text=From backup");
+  check("backup restored", true);
+  await page.setInputFiles(".dialog input[type=file]", { name: "x.json", mimeType: "application/json", buffer: Buffer.from("{}") });
+  await page.waitForSelector(".toast >> text=not a talkdude backup");
+  check("wrong backup file explained", true);
+  await page.click(".dialog-head .icon-btn");
+
+  // Character card import and export.
+  await page.click(".side-link >> text=Characters");
+  const card = { spec: "chara_card_v2", data: { name: "Mira", description: "Sky pirate", first_mes: "Ahoy!", creator_notes: "Pirate" } };
+  await page.setInputFiles(".chars-head input[type=file]", { name: "mira.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(card)) });
+  await page.waitForSelector(".char-name >> text=Mira");
+  check("character card imported", true);
+  await page.click('[aria-label="Edit Mira"]');
+  await page.click(".char-form >> text=Export card");
+  await page.waitForSelector(".toast >> text=card.json");
+  check("character card exported", await page.evaluate(() => !!__db.exportedChar));
+  await page.click(".char-form >> text=Back");
+  await page.click(".btn-new");
 
   // Characters: start a chat, greeting first, avatar in header.
   await page.click(".side-link >> text=Characters");
