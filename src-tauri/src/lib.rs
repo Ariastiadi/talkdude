@@ -1,8 +1,6 @@
 mod app;
 mod llm;
 mod llm_core;
-mod run_core;
-mod stt_core;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -72,12 +70,14 @@ pub fn run() {
             app::td_messages_truncate,
             app::td_chat_stop,
             app::td_message_variant,
+            app::td_message_set_text,
             app::td_run_code,
-            app::transfer::td_export_chat,
-            app::transfer::td_backup,
-            app::transfer::td_restore,
-            app::transfer::td_character_import,
-            app::transfer::td_character_export,
+            app::td_export_chat,
+            app::td_backup,
+            app::td_save_file,
+            app::td_restore,
+            app::td_character_import,
+            app::td_character_export,
             app::td_extract,
             app::td_notes,
             app::td_note_add,
@@ -89,7 +89,7 @@ pub fn run() {
             app::td_character_delete,
             app::td_device_models,
             app::td_import_v1,
-            app::answer::td_chat,
+            app::td_chat,
             app::stt::td_stt_models,
             app::stt::td_transcribe,
             app::stt::td_transcribe_stop,
