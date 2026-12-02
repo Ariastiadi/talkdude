@@ -72,6 +72,7 @@
 /* Dark: follows the system unless the user forces light. */
 @media (prefers-color-scheme: dark) {
   :root:not(.theme-light) {
+    color-scheme: dark;
   --md-sys-color-primary: #FFFFFF;
   --md-sys-color-on-primary: #000000;
   --md-sys-color-primary-container: #2A2A2A;
@@ -117,6 +118,7 @@
 
 /* Dark: forced from Settings. */
 :root.theme-dark {
+  color-scheme: dark;
   --md-sys-color-primary: #FFFFFF;
   --md-sys-color-on-primary: #000000;
   --md-sys-color-primary-container: #2A2A2A;
@@ -287,3 +289,5 @@ img, a {
   --motion-easing-emphasized-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
   --motion-easing-emphasized-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
 }
+
+:root.theme-light { color-scheme: light; }
