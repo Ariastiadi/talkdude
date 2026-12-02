@@ -128,6 +128,17 @@ bun run tauri build               # desktop release build
 bun run tauri android build --apk # Android
 ```
 
+### talkdude 2 (Rust rewrite, in progress)
+
+talkdude 2 is being rewritten fully in Rust. The screen is [Leptos](https://leptos.dev/) compiled to WebAssembly (`ui/`), the shared logic is in `crates/core` (providers, streaming, safe Markdown), and the app side is in `src-tauri/src/app` (SQLite storage, API keys in the system credential store, all requests to AI providers). API keys never reach the screen, and the page runs with a strict Content Security Policy. Version 1.x keeps shipping until talkdude 2 has every feature.
+
+```bash
+rustup target add wasm32-unknown-unknown && cargo install trunk
+bun run tauri dev --config src-tauri/tauri.rust.conf.json   # run talkdude 2
+cargo test --manifest-path crates/core/Cargo.toml --features net
+node tests/rust-ui.mjs ui/dist                              # after `trunk build --release` in ui/
+```
+
 Tests: `bun run typecheck`, `bun run test` (unit tests) and, after `bun run build`, `bun run test:e2e` (the web app with a mocked AI). `node tests/voice.mjs` tests voice input with the real Whisper model (point `WHISPER_DIR` at a downloaded copy of onnx-community/whisper-base). GitHub Actions runs them and builds every platform on each push to `main` (see `.github/workflows/release.yml`). When the `version` in `src-tauri/tauri.conf.json` has no release yet, a new GitHub Release is published with the APKs, EXE/MSI and AppImage/DEB/RPM.
 
 ## License
