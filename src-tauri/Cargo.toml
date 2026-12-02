@@ -47,6 +47,8 @@ url = "2"
 candle-core = "0.11.1"
 candle-nn = "0.11.1"
 candle-transformers = "0.11.1"
+# "Run" for JavaScript in answers (sandboxed, pure Rust).
+boa_engine = "0.22.0"
 # Reading attached documents (PDF, Word).
 pdf-extract = "0.12"
 zip = { version = "9", default-features = false, features = ["deflate"] }
