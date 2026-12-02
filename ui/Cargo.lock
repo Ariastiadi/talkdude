@@ -1423,17 +1423,19 @@ dependencies = [
 
 [[package]]
 name = "talkdude-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "pulldown-cmark",
+ "regex",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "talkdude-ui"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
+ "base64",
  "console_error_panic_hook",
  "js-sys",
  "leptos",
