@@ -15,6 +15,9 @@ pub fn extract(name: &str, bytes: &[u8]) -> Result<FileText, String> {
         docx(bytes)?
     } else if lower.ends_with(".doc") || lower.ends_with(".xls") || lower.ends_with(".ppt") {
         return Err(format!("{name}: old Office files can't be read. Save it as .docx or PDF first."));
+    } else if let Some(t) = utf16(bytes) {
+        // "Unicode" text from Notepad or Excel.
+        t
     } else if looks_binary(bytes) {
         return Err(format!("{name}: this kind of file can't be read. Try PDF, Word (.docx) or a text file."));
     } else {
@@ -28,6 +31,18 @@ pub fn extract(name: &str, bytes: &[u8]) -> Result<FileText, String> {
     let truncated = text.chars().count() > MAX_CHARS;
     let text = if truncated { text.chars().take(MAX_CHARS).collect() } else { text };
     Ok(FileText { name: name.to_string(), text, truncated })
+}
+
+fn utf16(b: &[u8]) -> Option<String> {
+    let le = b.starts_with(&[0xFF, 0xFE]);
+    if !le && !b.starts_with(&[0xFE, 0xFF]) {
+        return None;
+    }
+    let units: Vec<u16> = b[2..]
+        .chunks_exact(2)
+        .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+        .collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 fn looks_binary(b: &[u8]) -> bool {
@@ -141,5 +156,10 @@ mod tests {
         assert!(extract("old.doc", b"x").unwrap_err().contains(".docx"));
         assert!(extract("bad.pdf", b"%PDF-1.4 garbage").is_err());
         assert!(extract("e.txt", b"   ").is_err());
+        let mut u = vec![0xFF, 0xFE];
+        for c in "Halo dunia".encode_utf16() {
+            u.extend(c.to_le_bytes());
+        }
+        assert_eq!(extract("u.txt", &u).unwrap().text, "Halo dunia");
     }
 }

@@ -464,6 +464,12 @@ impl<H: Host> App<H> {
         }
         if v["version"].as_u64() == Some(1) || v["settings"].is_array() {
             let imported = self.with_store_mut(|s| s.transaction(|s| migrate::import(s, &v)))?;
+            // talkdude 1 backups may carry keys; never replace a key that is already set.
+            for (id, key) in &imported.keys {
+                if !self.host.has_secret(id) {
+                    self.host.set_secret(id, key)?;
+                }
+            }
             return Ok(RestoreSummary {
                 conversations: imported.summary.conversations,
                 notes: imported.summary.notes,

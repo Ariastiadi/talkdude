@@ -113,7 +113,9 @@ impl<H: Host> App<H> {
             let (_tx, rx) = watch::channel(false);
             let mut text = String::new();
             let mut failed = false;
-            net::stream_chat(&self.client, &ep, model_name, "You write short factual notes.", &turns, Some(300), &GenOptions { think: false, ..Default::default() }, rx, |ev| match ev {
+            // Reasoning models count their thinking in the limit, so only Claude (which needs one) gets a small cap.
+            let max = if p.kind == talkdude_core::ProviderKind::Anthropic { Some(600) } else { None };
+            net::stream_chat(&self.client, &ep, model_name, "You write short factual notes.", &turns, max, &GenOptions { think: false, ..Default::default() }, rx, |ev| match ev {
                 StreamEvent::Text(t) => text.push_str(&t),
                 StreamEvent::Error(_) => failed = true,
                 _ => {}

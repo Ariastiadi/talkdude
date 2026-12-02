@@ -102,7 +102,32 @@ pub fn device_messages(system: &str, turns: &[Turn], n_ctx: u32, max_out: u32, s
     device::fit_messages(system, &pairs, n_ctx, max_out)
 }
 
-type Collected = Arc<Mutex<(String, String, Option<String>, Vec<Image>)>>;
+type Collected = Arc<Mutex<(String, String, Option<String>, Vec<Image>, Vec<Source>)>>;
+
+/// Takes an answer off the "running" list when it ends, however it ends.
+struct Running<'a> {
+    list: &'a Mutex<std::collections::HashMap<String, (u64, watch::Sender<bool>)>>,
+    conversation_id: String,
+    run_id: u64,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut r) = self.list.lock() {
+            if r.get(&self.conversation_id).map(|(id, _)| *id == self.run_id).unwrap_or(false) {
+                r.remove(&self.conversation_id);
+            }
+        }
+    }
+}
+
+fn add_sources(to: &mut Vec<Source>, more: &[Source]) {
+    for s in more {
+        if !to.iter().any(|t| t.url == s.url) {
+            to.push(s.clone());
+        }
+    }
+}
 
 /// Keeps what the model writes and passes it on to the screen. With `held`,
 /// errors wait there (another model may still answer).
@@ -113,6 +138,7 @@ fn collector(c: Collected, sink: Sink, held: Option<Arc<Mutex<Option<String>>>>)
                 StreamEvent::Text(t) => g.0.push_str(t),
                 StreamEvent::Thinking(t) => g.1.push_str(t),
                 StreamEvent::Image(i) => g.3.push(i.clone()),
+                StreamEvent::Sources(s) => add_sources(&mut g.4, s),
                 StreamEvent::Error(e) => {
                     if let Some(h) = &held {
                         if let Ok(mut h) = h.lock() {
@@ -161,6 +187,35 @@ impl<H: Host> App<H> {
     /// Writes an answer to the chat and saves it. `options.replace` writes a new
     /// version of that answer instead of a new message.
     pub async fn chat(self: &Arc<Self>, conversation_id: String, options: AnswerOptions, now: Option<String>, sink: Sink) -> Result<Option<Message>, String> {
+        // Whatever happens, the screen gets an error (if any) and "Done", so it never stays busy.
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d = done.clone();
+        let inner = sink.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let watched: Sink = Arc::new(move |ev: StreamEvent| {
+            if matches!(ev, StreamEvent::Done) {
+                d.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            (inner)(ev)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let watched: Sink = std::rc::Rc::new(move |ev: StreamEvent| {
+            if matches!(ev, StreamEvent::Done) {
+                d.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            (inner)(ev)
+        });
+        let result = self.chat_inner(conversation_id, options, now, watched).await;
+        if !done.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Err(e) = &result {
+                (sink)(StreamEvent::Error(e.clone()));
+            }
+            (sink)(StreamEvent::Done);
+        }
+        result
+    }
+
+    async fn chat_inner(self: &Arc<Self>, conversation_id: String, options: AnswerOptions, now: Option<String>, sink: Sink) -> Result<Option<Message>, String> {
         let send = |ev: StreamEvent| (sink)(ev);
         let fail = |msg: String| -> Result<Option<Message>, String> {
             (sink)(StreamEvent::Error(msg.clone()));
@@ -210,6 +265,7 @@ impl<H: Host> App<H> {
                 let _ = old.send(true);
             }
         }
+        let running = Running { list: &self.running, conversation_id: conversation_id.clone(), run_id };
         let unregister = || {
             if let Ok(mut r) = self.running.lock() {
                 if r.get(&conversation_id).map(|(id, _)| *id == run_id).unwrap_or(false) {
@@ -226,10 +282,11 @@ impl<H: Host> App<H> {
         let last_user = ctx.messages.iter().rposition(|m| m.role == Role::User);
         let user_text = last_user.map(|i| ctx.messages[i].text.clone()).unwrap_or_default();
 
-        // 1. Memory commands ("save to memory: …", "lupakan …").
+        // 1. Memory commands ("save to memory: …", "lupakan …"). A new version of an
+        // answer doesn't run the command again (it would forget a second note).
         let mut memory_hint: Option<String> = None;
-        let command = memory::parse_command(&user_text, !is_character);
-        let was_command = command.is_some();
+        let was_command = memory::parse_command(&user_text, !is_character).is_some();
+        let command = if options.replace.is_some() { None } else { memory::parse_command(&user_text, !is_character) };
         if let Some(cmd) = command {
             match cmd {
                 Command::Save(content) => {
@@ -297,42 +354,7 @@ impl<H: Host> App<H> {
                 }
             }
             if options.web && !gemini_search && !user_text.trim().is_empty() {
-                let q = web::query_from(&user_text);
-                send(StreamEvent::Status("Searching the web…".into()));
-                let hits = net::search(&client, &q).await;
-                if !hits.is_empty() {
-                    let mut opened = 0;
-                    for h in hits.iter().take(6) {
-                        if opened >= budget.open_pages {
-                            break;
-                        }
-                        if sources.iter().any(|s| s.url == h.url) {
-                            continue;
-                        }
-                        send(StreamEvent::Status(format!("Reading {}…", short(&h.title, 40))));
-                        if let Some((_, text)) = net::page_text(&client, &h.url, budget.page).await {
-                            sources.push(Source { url: h.url.clone(), title: h.title.clone() });
-                            web_blocks.push(format!("[{}] {} — {}\n{text}", sources.len(), h.title, h.url));
-                            opened += 1;
-                        }
-                    }
-                    // Snippets of the rest, numbered after the opened pages.
-                    let rest: Vec<web::Hit> = hits.into_iter().filter(|h| !sources.iter().any(|s| s.url == h.url)).take(5).collect();
-                    if !rest.is_empty() {
-                        let start = sources.len();
-                        for h in &rest {
-                            sources.push(Source { url: h.url.clone(), title: h.title.clone() });
-                        }
-                        let mut block = web::results_block(&q, &rest, budget.results);
-                        // Renumber "1." → "[start+1]".
-                        for (i, _) in rest.iter().enumerate() {
-                            block = block.replacen(&format!("\n{}. ", i + 1), &format!("\n[{}] ", start + i + 1), 1);
-                        }
-                        web_blocks.push(block);
-                    }
-                } else {
-                    web_blocks.push(format!("[Web search for \"{q}\" found nothing or the search pages could not be reached.]"));
-                }
+                web_blocks.extend(search_web(&client, &user_text, budget, &mut sources, &send).await);
             }
         };
         tokio::select! {
@@ -403,7 +425,9 @@ impl<H: Host> App<H> {
             web_search: gemini_search,
             safety_off: ctx.settings.safety_off,
         };
-        let collected = Arc::new(Mutex::new((String::new(), String::new(), None::<String>, Vec::<Image>::new())));
+        let collected = Arc::new(Mutex::new((String::new(), String::new(), None::<String>, Vec::<Image>::new(), Vec::<Source>::new())));
+        // The model that actually answered (another one may take over).
+        let mut answered_by = options.model.clone();
         match (device_model, &provider) {
             (Some(m), _) => {
                 send(StreamEvent::Status(format!("Starting {}…", m.name)));
@@ -415,6 +439,8 @@ impl<H: Host> App<H> {
                 let backups = if ctx.settings.fallback { self.backup_models(p, &model_name) } else { vec![] };
                 let mut current: (Provider, String, String) = (p.clone(), model_name.clone(), key.clone());
                 let mut next = backups.into_iter();
+                let mut system = system.clone();
+                let mut gen = gen.clone();
                 loop {
                     let held = Arc::new(Mutex::new(None::<String>));
                     let (cp, cm, ck) = &current;
@@ -428,6 +454,21 @@ impl<H: Host> App<H> {
                             if let Ok(mut g) = collected.lock() {
                                 g.2 = None;
                             }
+                            // Google search was Gemini's job; another kind of model gets the app's search.
+                            let can_search = n.0.kind == ProviderKind::Gemini && gemini_searches(&n.1);
+                            if gen.web_search && !can_search {
+                                gen.web_search = false;
+                                let mut found = sources.clone();
+                                let blocks = search_web(&self.client, &user_text, budget, &mut found, &send).await;
+                                if !blocks.is_empty() {
+                                    system = format!("{system}\n\n{}\n\n{}", blocks.join("\n\n"), web::WEB_RULES);
+                                }
+                                if found.len() > sources.len() {
+                                    send(StreamEvent::Sources(found.clone()));
+                                    sources = found;
+                                }
+                            }
+                            answered_by = talkdude_core::make_model_id(&n.0.id, &n.1);
                             current = n;
                             continue;
                         }
@@ -445,10 +486,12 @@ impl<H: Host> App<H> {
         }
         let stopped = *cancel.borrow();
         unregister();
-        let (text, thinking, error, images) = {
+        drop(running);
+        let (text, thinking, error, images, found) = {
             let g = collected.lock().map_err(|e| e.to_string())?;
             g.clone()
         };
+        add_sources(&mut sources, &found);
         send(StreamEvent::Done);
         if text.is_empty() && images.is_empty() && error.is_none() && stopped {
             return Ok(None);
@@ -459,10 +502,7 @@ impl<H: Host> App<H> {
         let saved = match options.replace.as_deref() {
             Some(id) => {
                 let Some(mut old) = self.with_store(|s| s.message(id))? else { return Ok(None) };
-                old.push_variant(talkdude_core::Variant { text, thinking, sources, error: error.clone() });
-                if !images.is_empty() {
-                    old.images = images;
-                }
+                old.push_variant(talkdude_core::Variant { text, thinking, sources, error: error.clone(), images });
                 self.with_store(|s| s.update_answer(&old))?;
                 old
             }
@@ -487,8 +527,56 @@ impl<H: Host> App<H> {
 
         // 5. Learn durable facts about the user, in the background (normal chats only).
         if ctx.settings.learning && !is_character && !was_command && error.is_none() && !stopped && memory::worth_learning(&user_text) {
-            self.learn(conversation_id, options.model.clone(), user_text);
+            self.learn(conversation_id, answered_by, user_text);
         }
         Ok(Some(saved))
     }
+}
+
+/// The app's own web search: opens the best pages and lists the rest.
+async fn search_web(
+    client: &reqwest::Client,
+    user_text: &str,
+    budget: web::Budget,
+    sources: &mut Vec<Source>,
+    send: &impl Fn(StreamEvent),
+) -> Vec<String> {
+    let mut web_blocks = Vec::new();
+    let q = web::query_from(user_text);
+    send(StreamEvent::Status("Searching the web…".into()));
+    let hits = net::search(client, &q).await;
+    if hits.is_empty() {
+        web_blocks.push(format!("[Web search for \"{q}\" found nothing or the search pages could not be reached.]"));
+        return web_blocks;
+    }
+    let mut opened = 0;
+    for h in hits.iter().take(6) {
+        if opened >= budget.open_pages {
+            break;
+        }
+        if sources.iter().any(|s| s.url == h.url) {
+            continue;
+        }
+        send(StreamEvent::Status(format!("Reading {}…", short(&h.title, 40))));
+        if let Some((_, text)) = net::page_text(client, &h.url, budget.page).await {
+            sources.push(Source { url: h.url.clone(), title: h.title.clone() });
+            web_blocks.push(format!("[{}] {} — {}\n{text}", sources.len(), h.title, h.url));
+            opened += 1;
+        }
+    }
+    // Snippets of the rest, numbered after the opened pages.
+    let rest: Vec<web::Hit> = hits.into_iter().filter(|h| !sources.iter().any(|s| s.url == h.url)).take(5).collect();
+    if !rest.is_empty() {
+        let start = sources.len();
+        for h in &rest {
+            sources.push(Source { url: h.url.clone(), title: h.title.clone() });
+        }
+        let mut block = web::results_block(&q, &rest, budget.results);
+        // Renumber "1." → "[start+1]".
+        for (i, _) in rest.iter().enumerate() {
+            block = block.replacen(&format!("\n{}. ", i + 1), &format!("\n[{}] ", start + i + 1), 1);
+        }
+        web_blocks.push(block);
+    }
+    web_blocks
 }

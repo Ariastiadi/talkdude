@@ -327,7 +327,7 @@ impl Store {
     }
 
     pub fn search(&self, query: &str) -> rusqlite::Result<Vec<Conversation>> {
-        let like = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let like = format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
         let mut st = self.conn.prepare(&format!(
             "SELECT {CONV_COLS} FROM conversations WHERE title LIKE ?1 ESCAPE '\\'
                OR id IN (SELECT conversation_id FROM messages WHERE text LIKE ?1 ESCAPE '\\')
