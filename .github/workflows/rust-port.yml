@@ -1,14 +1,15 @@
 name: talkdude 2 (Rust)
 
-# Checks for the Rust rewrite (crates/core, ui/, src-tauri/src/app). The shipping
-# app (1.x) is built and released by release.yml as before.
+# Quick checks for talkdude 2 on every change to the Rust code (the full builds
+# and the release are in release.yml).
 on:
   push:
     branches: [main]
     paths:
       - 'crates/**'
       - 'ui/**'
-      - 'src-tauri/src/app/**'
+      - 'web/**'
+      - 'src-tauri/src/**'
       - 'src-tauri/Cargo.toml'
       - 'tests/rust-ui.mjs'
       - '.github/workflows/rust-port.yml'
@@ -39,12 +40,16 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             crates/core/target/
+            crates/app/target/
             ui/target/
           key: ${{ runner.os }}-rust2-${{ hashFiles('crates/core/Cargo.toml', 'ui/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-rust2-
 
       - name: Core tests (providers, streaming, markdown safety)
         run: cargo test --manifest-path crates/core/Cargo.toml --features net
+
+      - name: App backend tests (database, backup, documents, Run, Whisper audio)
+        run: cargo test --manifest-path crates/app/Cargo.toml
 
       - name: Install Trunk
         run: |
@@ -100,5 +105,5 @@ jobs:
       - name: Make an empty frontend folder for the build check
         run: mkdir -p dist
 
-      - name: Backend tests
+      - name: Tauri app tests (key store)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib "app::"

@@ -10,8 +10,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Fast checks first: types, unit tests and an end-to-end run of the web build
-  # with a mocked AI. A release is only published when these pass.
+  # Fast checks first: the Rust core and app backend, and the screen with a
+  # stand-in backend. A release is only published when these pass.
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -27,23 +27,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Type check
-        run: bun run typecheck
-
-      - name: Unit tests
-        run: bun run test
-
-      - name: Build web app
-        run: bun run build
-
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: End-to-end tests (talkdude 1 web app, used by the Windows Edge version)
-        run: node tests/e2e.mjs
+      - name: Install test tools
+        run: |
+          bun install --frozen-lockfile
+          npx playwright install --with-deps chromium
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -52,6 +39,9 @@ jobs:
 
       - name: Core tests (providers, streaming, memory, web, markdown safety)
         run: cargo test --manifest-path crates/core/Cargo.toml --features net
+
+      - name: App backend tests (database, backup, documents, Run, Whisper audio)
+        run: cargo test --manifest-path crates/app/Cargo.toml
 
       - name: Build the Rust UI
         run: |
@@ -306,8 +296,10 @@ jobs:
             out/*.aab
 
   # Windows version that runs in Microsoft Edge. Smart App Control blocks
-  # unsigned programs; this one installs only the web app, a small Edge helper
-  # extension and shortcuts, so it still installs. Optional: never blocks a release.
+  # unsigned programs; this one installs talkdude as an Edge extension (Rust
+  # compiled to WebAssembly) plus shortcuts, so it still installs. The real
+  # Rust backend is tested in Chromium before the installer is made.
+  # Optional: never blocks a release.
   build-windows-edge:
     name: Build Windows (Edge)
     runs-on: ubuntu-latest
@@ -316,21 +308,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ui/target/
+          key: ${{ runner.os }}-cargo-edge-${{ hashFiles('ui/Cargo.lock', 'web/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-edge-
+
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Install dependencies
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install tools
         run: |
+          bash scripts/setup-trunk.sh
           bun install --frozen-lockfile
+          npx playwright install --with-deps chromium
           sudo apt-get update
-          sudo apt-get install -y nsis zip
+          sudo apt-get install -y nsis zip clang
+
+      - name: Build talkdude for Edge
+        run: bash scripts/build-edge.sh windows-edge/talkdude-edge
+
+      - name: End-to-end tests (Rust backend in the Edge extension)
+        run: node tests/edge.mjs windows-edge/talkdude-edge
 
       - name: Build installer
         run: |
-          npx vite build --base ./ --outDir windows-edge/app
           cp src-tauri/icons/icon.ico windows-edge/talkdude.ico
           cd windows-edge
-          makensis -V2 -DVERSION="$(jq -r .version ../package.json)" talkdude-edge.nsi
+          makensis -V2 -DVERSION="$(jq -r .version ../src-tauri/tauri.conf.json)" talkdude-edge.nsi
           mkdir -p ../out
           zip -9 ../out/talkdude-windows-edge-setup.zip talkdude-windows-edge-setup.exe
           ls -lh ../out/
