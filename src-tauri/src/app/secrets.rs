@@ -47,6 +47,7 @@ impl Secrets {
         self.read_file().get(provider_id).cloned()
     }
 
+    #[allow(dead_code)]
     pub fn has(&self, provider_id: &str) -> bool {
         self.get(provider_id).map(|k| !k.is_empty()).unwrap_or(false)
     }

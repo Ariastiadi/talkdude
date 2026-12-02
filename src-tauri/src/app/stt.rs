@@ -1,54 +1,10 @@
-//! Voice input: Whisper speech recognition on the device (see stt_core.rs).
+//! Voice input: Whisper speech recognition on the device (the Whisper code is in crates/app).
 
 use std::sync::Mutex;
 
-use serde::Serialize;
 use tauri::AppHandle;
 
-use crate::stt_core;
-
-pub struct SttModel {
-    pub key: &'static str,
-    pub name: &'static str,
-    pub url: &'static str,
-    pub file: &'static str,
-    pub size: u64,
-    pub config: &'static str,
-    pub note: &'static str,
-}
-
-pub const STT_MODELS: &[SttModel] = &[
-    SttModel {
-        key: "tiny",
-        name: "Whisper tiny",
-        url: "https://huggingface.co/lmz/candle-whisper/resolve/main/model-tiny-q80.gguf",
-        file: "whisper-tiny-q80.gguf",
-        size: 41_841_632,
-        config: include_str!("../../assets/whisper/config-tiny.json"),
-        note: "Small and fast (42 MB). Good for clear speech.",
-    },
-    SttModel {
-        key: "base",
-        name: "Whisper base",
-        url: "https://huggingface.co/openai/whisper-base/resolve/main/model.safetensors",
-        file: "whisper-base.safetensors",
-        size: 290_403_936,
-        config: include_str!("../../assets/whisper/config-base.json"),
-        note: "Understands Indonesian better (290 MB), a bit slower.",
-    },
-];
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SttModelInfo {
-    key: &'static str,
-    name: &'static str,
-    url: &'static str,
-    file: &'static str,
-    size: u64,
-    note: &'static str,
-    downloaded: bool,
-}
+use talkdude_app::stt::{self as stt_core, SttModel, SttModelInfo, STT_MODELS};
 
 fn path_of(app: &AppHandle, m: &SttModel) -> Option<std::path::PathBuf> {
     crate::llm::model_path(app, m.file).ok()
@@ -60,18 +16,7 @@ fn downloaded(app: &AppHandle, m: &SttModel) -> bool {
 
 #[tauri::command]
 pub fn td_stt_models(app: AppHandle) -> Vec<SttModelInfo> {
-    STT_MODELS
-        .iter()
-        .map(|m| SttModelInfo {
-            key: m.key,
-            name: m.name,
-            url: m.url,
-            file: m.file,
-            size: m.size,
-            note: m.note,
-            downloaded: downloaded(&app, m),
-        })
-        .collect()
+    stt_core::models_info(|f| crate::llm::model_path(&app, f).ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0))
 }
 
 static LOADED: Mutex<Option<(&'static str, stt_core::Loaded)>> = Mutex::new(None);
@@ -80,12 +25,7 @@ static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 /// Turns 16 kHz mono audio (base64 of little-endian f32) into text.
 #[tauri::command]
 pub async fn td_transcribe(app: AppHandle, audio: String, model: String, language: String) -> Result<String, String> {
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(audio.as_bytes()).map_err(|_| "Bad audio.".to_string())?;
-    let pcm: Vec<f32> = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-    if pcm.len() > 16_000 * 300 {
-        return Err("That recording is too long (over 5 minutes).".into());
-    }
+    let pcm = stt_core::decode_audio(&audio)?;
     if stt_core::rms(&pcm) < 0.002 {
         return Ok(String::new()); // silence
     }
