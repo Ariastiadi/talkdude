@@ -1,0 +1,494 @@
+//! Writing an answer: memory commands, web search, the system prompt, then the
+//! model (a cloud provider or the on-device engine). Saves the reply itself.
+
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::watch;
+
+use talkdude_core::characters::{self, Character, Persona};
+use talkdude_core::device::{self, DeviceModel, LocalMessage, DEVICE_PROVIDER_ID};
+use talkdude_core::memory::{self, Command, Note};
+use talkdude_core::net::{self, Endpoint};
+use talkdude_core::web::{self, Source};
+use talkdude_core::protocol::gemini_searches;
+use talkdude_core::{prompt, split_model_id, AnswerOptions, GenOptions, Image, Message, Provider, ProviderKind, Role, StreamEvent, Turn};
+
+use crate::host::{DeviceJob, Emit, Host};
+use crate::settings::{all_characters, load_settings, needs_key, Settings};
+use crate::store::{new_id, now_ms, Store};
+use crate::App;
+
+/// Where the events of one answer go (the screen's channel).
+#[cfg(not(target_arch = "wasm32"))]
+pub type Sink = Arc<dyn Fn(StreamEvent) + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+pub type Sink = std::rc::Rc<dyn Fn(StreamEvent)>;
+
+/// What one answer needs from the database.
+struct Context {
+    messages: Vec<Message>,
+    character: Option<Character>,
+    persona: Persona,
+    notes: Vec<Note>,
+    settings: Settings,
+}
+
+fn load_context(s: &Store, conversation_id: &str, replace: Option<&str>) -> rusqlite::Result<Option<Context>> {
+    let Some(conv) = s.conversation(conversation_id)? else { return Ok(None) };
+    let settings = load_settings(s);
+    let persona: Persona = s
+        .setting("persona")?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let character = match conv.character_id.as_deref() {
+        Some(id) => all_characters(s)?.into_iter().find(|c| c.id == id),
+        None => None,
+    };
+    Ok(Some(Context {
+        messages: match replace {
+            Some(id) => s.messages_before(conversation_id, id)?,
+            None => s.messages(conversation_id)?,
+        },
+        character,
+        persona,
+        notes: s.notes()?,
+        settings,
+    }))
+}
+
+pub fn add_note(s: &Store, text: &str) -> rusqlite::Result<Option<String>> {
+    let text = text.trim();
+    if text.chars().count() < 3 {
+        return Ok(None);
+    }
+    let notes = s.notes()?;
+    let now = now_ms();
+    match memory::plan_add(&notes, text) {
+        memory::AddPlan::Known(id) => {
+            if let Some(n) = notes.iter().find(|n| n.id == id) {
+                s.put_note(&Note { updated: now, ..n.clone() })?;
+            }
+        }
+        memory::AddPlan::Replace(id) => {
+            let created = notes.iter().find(|n| n.id == id).map(|n| n.created).unwrap_or(now);
+            s.put_note(&Note { id, text: text.into(), created, updated: now, uses: 0 })?;
+        }
+        memory::AddPlan::New => s.put_note(&Note { id: new_id(), text: text.into(), created: now, updated: now, uses: 0 })?,
+    }
+    Ok(Some(text.to_string()))
+}
+
+pub fn short(s: &str, n: usize) -> String {
+    if s.chars().count() > n {
+        format!("{}…", s.chars().take(n - 1).collect::<String>())
+    } else {
+        s.to_string()
+    }
+}
+
+/// The chat for an on-device model: text turns cut to fit its context.
+pub fn device_messages(system: &str, turns: &[Turn], n_ctx: u32, max_out: u32, sees_pictures: bool) -> Vec<LocalMessage> {
+    let pairs: Vec<(bool, String)> = turns
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut text = t.text.clone();
+            if text.trim().is_empty() && !t.images.is_empty() && t.role == Role::User {
+                text = if i + 1 == turns.len() && sees_pictures { "(Look at the picture.)".into() } else { "(The user shared a picture.)".into() };
+            }
+            (t.role == Role::User, text)
+        })
+        .collect();
+    device::fit_messages(system, &pairs, n_ctx, max_out)
+}
+
+type Collected = Arc<Mutex<(String, String, Option<String>, Vec<Image>)>>;
+
+/// Keeps what the model writes and passes it on to the screen. With `held`,
+/// errors wait there (another model may still answer).
+fn collector(c: Collected, sink: Sink, held: Option<Arc<Mutex<Option<String>>>>) -> impl FnMut(StreamEvent) + crate::host::MaybeSend + 'static {
+    move |ev: StreamEvent| {
+        if let Ok(mut g) = c.lock() {
+            match &ev {
+                StreamEvent::Text(t) => g.0.push_str(t),
+                StreamEvent::Thinking(t) => g.1.push_str(t),
+                StreamEvent::Image(i) => g.3.push(i.clone()),
+                StreamEvent::Error(e) => {
+                    if let Some(h) = &held {
+                        if let Ok(mut h) = h.lock() {
+                            *h = Some(e.clone());
+                        }
+                        return;
+                    }
+                    g.2 = Some(e.clone())
+                }
+                _ => {}
+            }
+        }
+        if !matches!(ev, StreamEvent::Done) {
+            (sink)(ev);
+        }
+    }
+}
+
+impl<H: Host> App<H> {
+    /// Models to try when this one hits its limit: the same provider's others, then other providers.
+    fn backup_models(&self, p: &Provider, model: &str) -> Vec<(Provider, String, String)> {
+        let mut out = Vec::new();
+        let key = self.host.secret(&p.id).unwrap_or_default();
+        for m in p.models.iter().filter(|m| m.as_str() != model).take(2) {
+            out.push((p.clone(), m.clone(), key.clone()));
+        }
+        if let Ok(all) = self.with_store(|s| s.providers()) {
+            for o in all.into_iter().filter(|o| o.id != p.id) {
+                let k = self.host.secret(&o.id).unwrap_or_default();
+                if (k.is_empty() && needs_key(&o)) || o.models.is_empty() {
+                    continue;
+                }
+                let m = o.models[0].clone();
+                out.push((o, m, k));
+            }
+        }
+        out.truncate(4);
+        out
+    }
+
+    /// Model file on this device, when it is completely downloaded.
+    pub fn device_file_ready(&self, file: &str, size: u64) -> bool {
+        self.host.model_size(file) == size
+    }
+
+    /// Writes an answer to the chat and saves it. `options.replace` writes a new
+    /// version of that answer instead of a new message.
+    pub async fn chat(self: &Arc<Self>, conversation_id: String, options: AnswerOptions, now: Option<String>, sink: Sink) -> Result<Option<Message>, String> {
+        let send = |ev: StreamEvent| (sink)(ev);
+        let fail = |msg: String| -> Result<Option<Message>, String> {
+            (sink)(StreamEvent::Error(msg.clone()));
+            (sink)(StreamEvent::Done);
+            Err(msg)
+        };
+
+        // Which model.
+        let Some((provider_id, model_name)) = split_model_id(&options.model).map(|(a, b)| (a.to_string(), b.to_string())) else {
+            return fail("Pick a model first.".into());
+        };
+        let device_model: Option<&'static DeviceModel> = if provider_id == DEVICE_PROVIDER_ID {
+            match self.host.device_models().into_iter().find(|m| m.key == model_name) {
+                Some(m) => Some(m),
+                None => return fail("This on-device model is not available here.".into()),
+            }
+        } else {
+            None
+        };
+        let provider = if device_model.is_none() {
+            match self.with_store(|s| s.provider(&provider_id))? {
+                Some(p) => Some(p),
+                None => return fail("This model's provider was removed. Pick another model.".into()),
+            }
+        } else {
+            None
+        };
+        let key = provider.as_ref().map(|p| self.host.secret(&p.id).unwrap_or_default()).unwrap_or_default();
+        if let Some(p) = &provider {
+            if key.is_empty() && needs_key(p) {
+                return fail(format!("{}: add an API key in Settings first.", p.name));
+            }
+        }
+        if let Some(m) = device_model {
+            if !self.device_file_ready(m.file(), m.size) {
+                return fail(format!("{} isn't downloaded yet. Get it in Settings → On-device AI.", m.name));
+            }
+        }
+
+        // Register so "Stop" can reach this answer.
+        static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let run_id = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, cancel) = watch::channel(false);
+        {
+            let mut r = self.running.lock().map_err(|e| e.to_string())?;
+            if let Some((_, old)) = r.insert(conversation_id.clone(), (run_id, tx)) {
+                let _ = old.send(true);
+            }
+        }
+        let unregister = || {
+            if let Ok(mut r) = self.running.lock() {
+                if r.get(&conversation_id).map(|(id, _)| *id == run_id).unwrap_or(false) {
+                    r.remove(&conversation_id);
+                }
+            }
+        };
+
+        let Some(ctx) = self.with_store(|s| load_context(s, &conversation_id, options.replace.as_deref()))? else {
+            unregister();
+            return fail("This chat was deleted.".into());
+        };
+        let is_character = ctx.character.is_some();
+        let last_user = ctx.messages.iter().rposition(|m| m.role == Role::User);
+        let user_text = last_user.map(|i| ctx.messages[i].text.clone()).unwrap_or_default();
+
+        // 1. Memory commands ("save to memory: …", "lupakan …").
+        let mut memory_hint: Option<String> = None;
+        let command = memory::parse_command(&user_text, !is_character);
+        let was_command = command.is_some();
+        if let Some(cmd) = command {
+            match cmd {
+                Command::Save(content) => {
+                    let content = if content.is_empty() {
+                        // "save this to memory" on its own: the message before it.
+                        last_user
+                            .and_then(|i| ctx.messages[..i].iter().rev().find(|m| m.role == Role::User))
+                            .map(|m| m.text.clone())
+                            .unwrap_or_default()
+                    } else {
+                        content
+                    };
+                    match self.with_store(|s| add_note(s, &content))? {
+                        Some(t) => {
+                            send(StreamEvent::Memory(format!("Saved to memory: {}", short(&t, 70))));
+                            memory_hint = Some(format!("[Memory update] The user asked you to remember this, and it is now saved: \"{t}\". Confirm briefly and naturally."));
+                        }
+                        None => {
+                            memory_hint = Some("[Memory update] The user asked you to save something to memory, but it wasn't clear what. Ask what to remember.".into());
+                        }
+                    }
+                }
+                Command::Forget(query) => {
+                    let removed = self.with_store(|s| {
+                        let notes = s.notes()?;
+                        match memory::best_match(&notes, &query) {
+                            Some(id) => {
+                                let text = notes.iter().find(|n| n.id == id).map(|n| n.text.clone());
+                                s.delete_note(&id)?;
+                                Ok(text)
+                            }
+                            None => Ok(None),
+                        }
+                    })?;
+                    match removed {
+                        Some(t) => {
+                            send(StreamEvent::Memory(format!("Removed from memory: {}", short(&t, 70))));
+                            memory_hint = Some(format!("[Memory update] Removed from memory as the user asked: \"{t}\". Confirm briefly."));
+                        }
+                        None => {
+                            memory_hint = Some(format!("[Memory update] The user asked you to forget \"{query}\", but nothing like it was saved. Tell them."));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Web: open links in the message; search when asked.
+        let budget = web::budget_for(device_model.is_some());
+        let mut web_blocks: Vec<String> = Vec::new();
+        let mut sources: Vec<Source> = Vec::new();
+        let links = web::urls_in(&user_text, if device_model.is_some() { 1 } else { 3 });
+        // Gemini searches Google itself (with its own sources); other models use the app's search.
+        let gemini_search = options.web && provider.as_ref().map(|p| p.kind == ProviderKind::Gemini).unwrap_or(false) && gemini_searches(&model_name);
+        let mut cancel_web = cancel.clone();
+        let client = self.client.clone();
+        let web_work = async {
+            if !links.is_empty() {
+                send(StreamEvent::Status("Reading the link…".into()));
+                for url in &links {
+                    if let Some((title, text)) = net::page_text(&client, url, budget.page).await {
+                        sources.push(Source { url: url.clone(), title: title.clone() });
+                        web_blocks.push(format!("[{}] Opened link: {url}\n{text}", sources.len()));
+                    }
+                }
+            }
+            if options.web && !gemini_search && !user_text.trim().is_empty() {
+                let q = web::query_from(&user_text);
+                send(StreamEvent::Status("Searching the web…".into()));
+                let hits = net::search(&client, &q).await;
+                if !hits.is_empty() {
+                    let mut opened = 0;
+                    for h in hits.iter().take(6) {
+                        if opened >= budget.open_pages {
+                            break;
+                        }
+                        if sources.iter().any(|s| s.url == h.url) {
+                            continue;
+                        }
+                        send(StreamEvent::Status(format!("Reading {}…", short(&h.title, 40))));
+                        if let Some((_, text)) = net::page_text(&client, &h.url, budget.page).await {
+                            sources.push(Source { url: h.url.clone(), title: h.title.clone() });
+                            web_blocks.push(format!("[{}] {} — {}\n{text}", sources.len(), h.title, h.url));
+                            opened += 1;
+                        }
+                    }
+                    // Snippets of the rest, numbered after the opened pages.
+                    let rest: Vec<web::Hit> = hits.into_iter().filter(|h| !sources.iter().any(|s| s.url == h.url)).take(5).collect();
+                    if !rest.is_empty() {
+                        let start = sources.len();
+                        for h in &rest {
+                            sources.push(Source { url: h.url.clone(), title: h.title.clone() });
+                        }
+                        let mut block = web::results_block(&q, &rest, budget.results);
+                        // Renumber "1." → "[start+1]".
+                        for (i, _) in rest.iter().enumerate() {
+                            block = block.replacen(&format!("\n{}. ", i + 1), &format!("\n[{}] ", start + i + 1), 1);
+                        }
+                        web_blocks.push(block);
+                    }
+                } else {
+                    web_blocks.push(format!("[Web search for \"{q}\" found nothing or the search pages could not be reached.]"));
+                }
+            }
+        };
+        tokio::select! {
+            _ = web_work => {},
+            _ = cancel_web.wait_for(|c| *c) => {},
+        }
+        if *cancel.borrow() {
+            unregister();
+            send(StreamEvent::Done);
+            return Ok(None);
+        }
+        if !sources.is_empty() {
+            send(StreamEvent::Sources(sources.clone()));
+        }
+
+        // 3. System prompt.
+        let mut parts: Vec<String> = Vec::new();
+        match &ctx.character {
+            Some(c) => parts.push(characters::character_prompt(c, &ctx.persona)),
+            None => {
+                parts.push(if ctx.settings.system_prompt.trim().is_empty() {
+                    prompt::DEFAULT_SYSTEM.to_string()
+                } else {
+                    ctx.settings.system_prompt.trim().to_string()
+                });
+                let mine: Vec<String> = ctx.settings.instructions.iter().filter(|i| i.on && !i.text.trim().is_empty()).map(|i| format!("- {}", i.text.trim())).collect();
+                if !mine.is_empty() {
+                    parts.push(format!("Always follow these instructions from the user:\n{}", mine.join("\n")));
+                }
+            }
+        }
+        if let Some(p) = characters::persona_prompt(&ctx.persona) {
+            parts.push(p);
+        }
+        if ctx.settings.learning {
+            let limit = if device_model.is_some() { 6 } else { 12 };
+            let picked = memory::relevant(&ctx.notes, &user_text, limit, now_ms());
+            let ids: Vec<String> = picked.iter().map(|n| n.id.clone()).collect();
+            if let Some(p) = memory::notes_prompt(&picked) {
+                parts.push(p);
+                let _ = self.with_store(|s| s.note_used(&ids));
+            }
+        }
+        if let Some(h) = memory_hint {
+            parts.push(h);
+        }
+        if !is_character {
+            if let Some(now) = now.filter(|n| !n.trim().is_empty()) {
+                parts.push(format!("Current date and time: {}.", now.trim()));
+            }
+        }
+        if !web_blocks.is_empty() {
+            parts.push(web_blocks.join("\n\n"));
+            parts.push(web::WEB_RULES.into());
+        }
+        let system = parts.join("\n\n");
+        let turns = prompt::turns_from(&ctx.messages, prompt::file_budget(device_model.is_some(), self.host.is_phone()));
+        if turns.is_empty() {
+            unregister();
+            return fail("There is nothing to answer yet.".into());
+        }
+
+        // 4. The model (another one takes over when it hits its limit).
+        let gen = GenOptions {
+            think: options.think,
+            thinking_level: ctx.settings.thinking_level.clone(),
+            code_execution: ctx.settings.code_execution,
+            web_search: gemini_search,
+            safety_off: ctx.settings.safety_off,
+        };
+        let collected = Arc::new(Mutex::new((String::new(), String::new(), None::<String>, Vec::<Image>::new())));
+        match (device_model, &provider) {
+            (Some(m), _) => {
+                send(StreamEvent::Status(format!("Starting {}…", m.name)));
+                let job = DeviceJob { model: m, system: system.clone(), messages: ctx.messages.clone(), turns: turns.clone(), think: options.think };
+                let emit: Emit = Box::new(collector(collected.clone(), sink.clone(), None));
+                self.host.run_device(job, cancel.clone(), emit).await;
+            }
+            (None, Some(p)) => {
+                let backups = if ctx.settings.fallback { self.backup_models(p, &model_name) } else { vec![] };
+                let mut current: (Provider, String, String) = (p.clone(), model_name.clone(), key.clone());
+                let mut next = backups.into_iter();
+                loop {
+                    let held = Arc::new(Mutex::new(None::<String>));
+                    let (cp, cm, ck) = &current;
+                    let ep = Endpoint { kind: cp.kind, name: &cp.name, base_url: &cp.base_url, api_key: ck };
+                    let emit = collector(collected.clone(), sink.clone(), Some(held.clone()));
+                    let out = net::stream_chat(&self.client, &ep, cm, &system, &turns, None, &gen, cancel.clone(), emit).await;
+                    let error = held.lock().ok().and_then(|mut h| h.take());
+                    if out.hit_limit() && !*cancel.borrow() {
+                        if let Some(n) = next.next() {
+                            send(StreamEvent::Notice(format!("{cm} hit its limit, so {} answered instead.", n.1)));
+                            if let Ok(mut g) = collected.lock() {
+                                g.2 = None;
+                            }
+                            current = n;
+                            continue;
+                        }
+                    }
+                    if let Some(e) = error {
+                        if let Ok(mut g) = collected.lock() {
+                            g.2 = Some(e.clone());
+                        }
+                        send(StreamEvent::Error(e));
+                    }
+                    break;
+                }
+            }
+            _ => {}
+        }
+        let stopped = *cancel.borrow();
+        unregister();
+        let (text, thinking, error, images) = {
+            let g = collected.lock().map_err(|e| e.to_string())?;
+            g.clone()
+        };
+        send(StreamEvent::Done);
+        if text.is_empty() && images.is_empty() && error.is_none() && stopped {
+            return Ok(None);
+        }
+        if self.with_store(|s| s.conversation(&conversation_id))?.is_none() {
+            return Ok(None); // deleted while answering
+        }
+        let saved = match options.replace.as_deref() {
+            Some(id) => {
+                let Some(mut old) = self.with_store(|s| s.message(id))? else { return Ok(None) };
+                old.push_variant(talkdude_core::Variant { text, thinking, sources, error: error.clone() });
+                if !images.is_empty() {
+                    old.images = images;
+                }
+                self.with_store(|s| s.update_answer(&old))?;
+                old
+            }
+            None => {
+                let m = Message {
+                    id: String::new(),
+                    conversation_id: conversation_id.clone(),
+                    role: Role::Model,
+                    text,
+                    thinking,
+                    images,
+                    error: error.clone(),
+                    created: 0,
+                    files: vec![],
+                    sources,
+                    variants: vec![],
+                    variant: 0,
+                };
+                self.with_store(|s| s.add_message(m))?
+            }
+        };
+
+        // 5. Learn durable facts about the user, in the background (normal chats only).
+        if ctx.settings.learning && !is_character && !was_command && error.is_none() && !stopped && memory::worth_learning(&user_text) {
+            self.learn(conversation_id, options.model.clone(), user_text);
+        }
+        Ok(Some(saved))
+    }
+}

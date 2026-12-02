@@ -1,0 +1,511 @@
+//! The app backend of talkdude 2: the screen asks, this side keeps the data,
+//! holds the API keys, talks to the AI providers and writes the answers.
+//!
+//! The same code runs in the Tauri app (Windows, macOS, Linux, Android) and in
+//! the browser version (Edge); each platform supplies a [`Host`].
+
+pub mod answer;
+pub mod backup;
+pub mod extract;
+pub mod host;
+pub mod learn;
+mod mel;
+pub mod migrate;
+pub mod run;
+pub mod settings;
+pub mod store;
+pub mod stt;
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use serde::Serialize;
+use tokio::sync::watch;
+
+use talkdude_core::cards;
+use talkdude_core::characters::{self, Character, Persona};
+use talkdude_core::device::DEVICE_PROVIDER_ID;
+use talkdude_core::memory::Note;
+use talkdude_core::net::{self, Endpoint};
+use talkdude_core::{Conversation, FileText, Message, Provider, Role};
+
+pub use answer::Sink;
+pub use backup::RestoreSummary;
+pub use host::{DeviceJob, Emit, Host, MaybeSend, MaybeSync};
+pub use migrate::ImportSummary;
+pub use settings::{check_base_url, load_settings, Instruction, Settings};
+use store::{new_id, now_ms, Store};
+
+pub struct App<H: Host> {
+    pub store: Mutex<Store>,
+    pub host: H,
+    pub client: reqwest::Client,
+    /// Answers being written, by conversation id. Sending `true` stops one.
+    running: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+pub struct RunOutput {
+    pub output: String,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceModelInfo {
+    #[serde(flatten)]
+    pub model: talkdude_core::device::DeviceModel,
+    pub file: String,
+    pub vision_file: Option<String>,
+    pub downloaded: bool,
+    pub vision_downloaded: bool,
+}
+
+impl<H: Host> App<H> {
+    pub fn new(store: Store, host: H) -> Self {
+        App { store: Mutex::new(store), host, client: net::client(), running: Mutex::new(HashMap::new()) }
+    }
+
+    pub fn with_store<T>(&self, f: impl FnOnce(&Store) -> rusqlite::Result<T>) -> Result<T, String> {
+        let s = self.store.lock().map_err(|_| "The database is busy. Try again.".to_string())?;
+        f(&s).map_err(err)
+    }
+
+    fn with_store_mut<T>(&self, f: impl FnOnce(&mut Store) -> rusqlite::Result<T>) -> Result<T, String> {
+        let mut s = self.store.lock().map_err(|_| "The database is busy. Try again.".to_string())?;
+        f(&mut s).map_err(err)
+    }
+
+    /// True while an answer is being written.
+    pub fn busy(&self) -> bool {
+        self.running.lock().map(|r| !r.is_empty()).unwrap_or(false)
+    }
+
+    // === Providers ===
+
+    pub fn providers(&self) -> Result<Vec<Provider>, String> {
+        let mut list = self.with_store(|s| s.providers())?;
+        for p in &mut list {
+            p.has_key = self.host.has_secret(&p.id);
+        }
+        Ok(list)
+    }
+
+    /// Saves a provider. `api_key`: None keeps the saved key, "" removes it.
+    pub fn provider_save(&self, mut provider: Provider, api_key: Option<String>) -> Result<Provider, String> {
+        provider.base_url = check_base_url(&provider.base_url)?;
+        provider.name = provider.name.trim().chars().take(60).collect();
+        if provider.name.is_empty() {
+            return Err("Give the provider a name.".into());
+        }
+        if provider.id.trim().is_empty() {
+            provider.id = new_id();
+        }
+        if provider.id.contains(talkdude_core::MODEL_SEP) || provider.id == DEVICE_PROVIDER_ID {
+            return Err("Invalid provider id.".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        provider.models = provider
+            .models
+            .iter()
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty() && seen.insert(m.clone()))
+            .collect();
+        self.with_store(|s| s.save_provider(&provider))?;
+        if let Some(k) = api_key {
+            self.host.set_secret(&provider.id, k.trim())?;
+        }
+        provider.has_key = self.host.has_secret(&provider.id);
+        Ok(provider)
+    }
+
+    pub fn provider_delete(&self, id: &str) -> Result<(), String> {
+        self.with_store(|s| s.delete_provider(id))?;
+        self.host.set_secret(id, "")
+    }
+
+    /// Fetches the provider's model list (also tests the key).
+    pub async fn provider_models(&self, id: &str, free_only: bool) -> Result<Vec<String>, String> {
+        let p = self.with_store(|s| s.provider(id))?.ok_or("Provider not found.")?;
+        let key = self.host.secret(&p.id).unwrap_or_default();
+        if key.is_empty() && settings::needs_key(&p) {
+            return Err(format!("{}: add an API key first.", p.name));
+        }
+        let ep = Endpoint { kind: p.kind, name: &p.name, base_url: &p.base_url, api_key: &key };
+        net::list_models(&self.client, &ep, free_only).await
+    }
+
+    // === Settings ===
+
+    pub fn settings(&self) -> Result<Settings, String> {
+        self.with_store(|s| Ok(load_settings(s)))
+    }
+
+    pub fn settings_save(&self, mut settings: Settings) -> Result<(), String> {
+        settings.system_prompt = settings.system_prompt.chars().take(20_000).collect();
+        settings.speech_rate = settings.speech_rate.clamp(0.5, 2.0);
+        settings.instructions.retain(|i| !i.text.trim().is_empty());
+        settings.instructions.truncate(30);
+        for i in &mut settings.instructions {
+            i.text = i.text.trim().chars().take(2000).collect();
+            if i.id.is_empty() {
+                i.id = new_id();
+            }
+        }
+        self.with_store(|s| settings::save_settings(s, &settings))
+    }
+
+    pub fn persona(&self) -> Result<Persona, String> {
+        self.with_store(|s| Ok(s.setting("persona")?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()))
+    }
+
+    pub fn persona_save(&self, persona: Persona) -> Result<(), String> {
+        let p = Persona {
+            name: persona.name.trim().chars().take(60).collect(),
+            description: persona.description.trim().chars().take(4000).collect(),
+        };
+        let json = serde_json::to_string(&p).map_err(err)?;
+        self.with_store(|s| s.set_setting("persona", &json))
+    }
+
+    // === Conversations ===
+
+    pub fn conversations(&self, query: Option<String>) -> Result<Vec<Conversation>, String> {
+        match query.map(|q| q.trim().to_string()).filter(|q| !q.is_empty()) {
+            Some(q) => self.with_store(|s| s.search(&q)),
+            None => self.with_store(|s| s.conversations()),
+        }
+    }
+
+    pub fn messages(&self, conversation_id: &str) -> Result<Vec<Message>, String> {
+        self.with_store(|s| s.messages(conversation_id))
+    }
+
+    /// Starts a chat. With a character, its greeting is the first message.
+    pub fn conversation_create(&self, title: String, model: String, character_id: Option<String>) -> Result<Conversation, String> {
+        self.with_store(|s| {
+            let character = match character_id.as_deref() {
+                Some(id) => settings::all_characters(s)?.into_iter().find(|c| c.id == id),
+                None => None,
+            };
+            let title = match &character {
+                Some(c) => c.name.clone(),
+                None => title,
+            };
+            let conv = s.create_conversation(&title, &model, character.as_ref().map(|c| c.id.as_str()))?;
+            if let Some(c) = character.filter(|c| !c.greeting.trim().is_empty()) {
+                let persona: Persona = s.setting("persona")?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+                s.add_message(Message {
+                    id: String::new(),
+                    conversation_id: conv.id.clone(),
+                    role: Role::Model,
+                    text: characters::fill_names(&c.greeting, &c.name, &persona.name),
+                    thinking: String::new(),
+                    images: vec![],
+                    error: None,
+                    created: 0,
+                    files: vec![],
+                    sources: vec![],
+                    variants: vec![],
+                    variant: 0,
+                })?;
+            }
+            Ok(conv)
+        })
+    }
+
+    pub fn conversation_rename(&self, id: &str, title: &str) -> Result<(), String> {
+        let t: String = title.trim().chars().take(120).collect();
+        self.with_store(|s| s.rename_conversation(id, if t.is_empty() { "New chat" } else { &t }))
+    }
+
+    pub fn conversation_model(&self, id: &str, model: &str) -> Result<(), String> {
+        self.with_store(|s| s.set_conversation_model(id, model))
+    }
+
+    pub fn conversation_pin(&self, id: &str, pinned: bool) -> Result<(), String> {
+        self.with_store(|s| s.set_pinned(id, pinned))
+    }
+
+    pub fn stop(&self, conversation_id: &str) {
+        if let Ok(r) = self.running.lock() {
+            if let Some((_, tx)) = r.get(conversation_id) {
+                let _ = tx.send(true);
+            }
+        }
+    }
+
+    pub fn conversation_delete(&self, id: &str) -> Result<(), String> {
+        self.stop(id);
+        self.with_store(|s| s.delete_conversation(id))
+    }
+
+    pub fn conversations_delete_all(&self) -> Result<(), String> {
+        if let Ok(r) = self.running.lock() {
+            for (_, tx) in r.values() {
+                let _ = tx.send(true);
+            }
+        }
+        self.with_store(|s| s.delete_all_conversations())
+    }
+
+    pub fn message_add(&self, mut m: Message) -> Result<Message, String> {
+        m.text = m.text.chars().take(200_000).collect();
+        if m.images.len() > 6 {
+            return Err("Up to 6 pictures per message.".into());
+        }
+        self.with_store(|s| s.add_message(m))
+    }
+
+    /// Edits a sent message and removes everything after it (the answer is written again).
+    pub fn message_edit(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<(), String> {
+        self.with_store(|s| {
+            s.set_message_text(message_id, text)?;
+            s.truncate_after(conversation_id, message_id)
+        })
+    }
+
+    /// Changes the text of an answer (the version being shown).
+    pub fn message_set_text(&self, message_id: &str, text: &str) -> Result<Message, String> {
+        let text: String = text.chars().take(200_000).collect();
+        self.with_store(|s| {
+            let mut m = s.message(message_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            m.text = text;
+            if let Some(v) = m.variants.get_mut(m.variant) {
+                v.text = m.text.clone();
+            }
+            s.update_answer(&m)?;
+            Ok(m)
+        })
+    }
+
+    /// Removes a message and everything after it.
+    pub fn messages_truncate(&self, conversation_id: &str, message_id: &str) -> Result<(), String> {
+        self.with_store(|s| s.truncate_from(conversation_id, message_id))
+    }
+
+    /// Shows another version of an answer.
+    pub fn message_variant(&self, message_id: &str, index: usize) -> Result<Message, String> {
+        self.with_store(|s| {
+            let mut m = s.message(message_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            if index < m.variants.len() {
+                let cur = m.as_variant();
+                if let Some(slot) = m.variants.get_mut(m.variant) {
+                    *slot = cur;
+                }
+                m.show_variant(index);
+                s.update_answer(&m)?;
+            }
+            Ok(m)
+        })
+    }
+
+    /// Runs JavaScript from an answer in a sandbox (no files, network or app access).
+    pub async fn run_code(&self, language: &str, code: String) -> Result<RunOutput, String> {
+        let lang = language.to_ascii_lowercase();
+        if !talkdude_core::markdown::runnable(&lang) {
+            return Err("Only JavaScript can be run in talkdude 2.".into());
+        }
+        if code.len() > 100_000 {
+            return Err("This code is too long to run.".into());
+        }
+        let r = self.host.run_js(code).await;
+        Ok(RunOutput { output: r.output, error: r.error })
+    }
+
+    // === Attachments ===
+
+    pub async fn extract(&self, name: String, data_b64: &str) -> Result<FileText, String> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data_b64.as_bytes())
+            .map_err(|_| "The file couldn't be read.".to_string())?;
+        if bytes.len() > 40 * 1024 * 1024 {
+            return Err(format!("{name} is too big (over 40 MB)."));
+        }
+        self.host.extract(name, bytes).await
+    }
+
+    // === Memory ===
+
+    pub fn notes(&self) -> Result<Vec<Note>, String> {
+        self.with_store(|s| s.notes())
+    }
+
+    pub fn note_add(&self, text: &str) -> Result<(), String> {
+        self.with_store(|s| answer::add_note(s, text).map(|_| ()))
+    }
+
+    pub fn note_update(&self, id: &str, text: &str) -> Result<(), String> {
+        let text = text.trim().to_string();
+        self.with_store(|s| {
+            if text.is_empty() {
+                return s.delete_note(id);
+            }
+            let old = s.notes()?.into_iter().find(|n| n.id == id);
+            let created = old.as_ref().map(|n| n.created).unwrap_or_else(now_ms);
+            let uses = old.map(|n| n.uses).unwrap_or(0);
+            s.put_note(&Note { id: id.to_string(), text: text.clone(), created, updated: now_ms(), uses })
+        })
+    }
+
+    pub fn note_delete(&self, id: &str) -> Result<(), String> {
+        self.with_store(|s| s.delete_note(id))
+    }
+
+    pub fn notes_clear(&self) -> Result<(), String> {
+        self.with_store(|s| s.clear_notes())
+    }
+
+    // === Characters ===
+
+    pub fn characters(&self) -> Result<Vec<Character>, String> {
+        self.with_store(settings::all_characters)
+    }
+
+    pub fn character_save(&self, mut c: Character) -> Result<Character, String> {
+        c.name = c.name.trim().chars().take(60).collect();
+        if c.name.is_empty() {
+            return Err("Give the character a name.".into());
+        }
+        if c.avatar.len() > 400_000 {
+            return Err("The picture is too big.".into());
+        }
+        if c.id.trim().is_empty() {
+            c.id = new_id();
+        }
+        c.built_in = c.id.starts_with("builtin-");
+        c.customized = c.built_in;
+        c.updated = now_ms();
+        self.with_store(|s| s.put_character(&c))?;
+        Ok(c)
+    }
+
+    /// Deletes the user's character, or resets an edited built-in.
+    pub fn character_delete(&self, id: &str) -> Result<(), String> {
+        self.with_store(|s| s.delete_character(id))
+    }
+
+    /// Adds a character from a Character Card file (JSON or PNG, base64).
+    pub fn character_import(&self, name: &str, data_b64: &str, avatar: Option<String>) -> Result<Character, String> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data_b64.as_bytes())
+            .map_err(|_| "The file couldn't be read.".to_string())?;
+        let mut c = cards::import_card(name, &bytes, avatar)?;
+        if c.avatar.len() > 400_000 {
+            c.avatar = "🙂".into();
+        }
+        c.id = new_id();
+        c.updated = now_ms();
+        self.with_store(|s| s.put_character(&c))?;
+        Ok(c)
+    }
+
+    /// Saves a character as a Character Card V2 file.
+    pub async fn character_export(&self, id: &str) -> Result<String, String> {
+        let c = self
+            .with_store(|s| Ok(settings::all_characters(s)?.into_iter().find(|c| c.id == id)))?
+            .ok_or("Character not found.")?;
+        let json = cards::export_card(&c);
+        let name = format!("{}.card.json", cards::file_name(&c.name, "x").trim_end_matches(".x"));
+        self.host.save_file(name, json.into_bytes(), "application/json".into()).await
+    }
+
+    // === Files: export, backup, restore ===
+
+    /// Saves a picture or other file from a chat into Downloads.
+    pub async fn save_file(&self, name: &str, data_b64: &str, mime: &str) -> Result<String, String> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data_b64.as_bytes())
+            .map_err(|_| "The file couldn't be saved.".to_string())?;
+        if bytes.len() > 50 * 1024 * 1024 {
+            return Err("This file is too big to save.".into());
+        }
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "bin"));
+        let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+        let name = cards::file_name(stem, if ext.is_empty() { "bin" } else { &ext });
+        let mime = if mime.contains('/') && mime.len() < 100 { mime } else { "application/octet-stream" };
+        self.host.save_file(name, bytes, mime.to_string()).await
+    }
+
+    /// Saves a chat as a Markdown file.
+    pub async fn export_chat(&self, conversation_id: &str) -> Result<String, String> {
+        let (conv, msgs, name) = self.with_store(|s| {
+            let conv = s.conversation(conversation_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            let name = match conv.character_id.as_deref() {
+                Some(id) => settings::all_characters(s)?.into_iter().find(|c| c.id == id).map(|c| c.name),
+                None => None,
+            }
+            .unwrap_or_else(|| "talkdude".into());
+            Ok((conv.clone(), s.messages(conversation_id)?, name))
+        })?;
+        let md = cards::chat_markdown(&conv, &msgs, &name);
+        self.host.save_file(cards::file_name(&conv.title, "md"), md.into_bytes(), "text/markdown".into()).await
+    }
+
+    /// Saves chats, memory, characters and settings (never API keys) to one file.
+    pub async fn backup(&self) -> Result<String, String> {
+        let b = self.with_store(backup::make_backup)?;
+        let json = serde_json::to_vec(&b).map_err(err)?;
+        self.host.save_file(format!("talkdude-backup-{}.json", backup::today()), json, "application/json".into()).await
+    }
+
+    /// Restores a talkdude 2 backup, or a talkdude 1 backup file.
+    pub fn restore(&self, data: &str) -> Result<RestoreSummary, String> {
+        let v: serde_json::Value = serde_json::from_str(data).map_err(|_| "This file is not a talkdude backup.".to_string())?;
+        if v["app"] != "talkdude" {
+            return Err("This file is not a talkdude backup.".into());
+        }
+        if v["version"].as_u64() == Some(1) || v["settings"].is_array() {
+            let imported = self.with_store_mut(|s| s.transaction(|s| migrate::import(s, &v)))?;
+            return Ok(RestoreSummary {
+                conversations: imported.summary.conversations,
+                notes: imported.summary.notes,
+                characters: imported.summary.characters,
+            });
+        }
+        let b: backup::Backup = serde_json::from_value(v).map_err(|_| "This backup is damaged.".to_string())?;
+        self.with_store_mut(|s| s.transaction(|s| backup::restore(s, b)))
+    }
+
+    // === On-device models ===
+
+    pub fn device_models(&self) -> Vec<DeviceModelInfo> {
+        self.host
+            .device_models()
+            .into_iter()
+            .map(|m| DeviceModelInfo {
+                model: m.clone(),
+                file: m.file().into(),
+                vision_file: m.vision_file().map(String::from),
+                downloaded: self.host.model_size(m.file()) == m.size,
+                vision_downloaded: m.vision_file().map(|f| self.host.model_size(f) == m.vision_size).unwrap_or(false),
+            })
+            .collect()
+    }
+
+    pub fn stt_models(&self) -> Vec<stt::SttModelInfo> {
+        stt::models_info(|f| self.host.model_size(f))
+    }
+
+    // === Moving over from talkdude 1.x ===
+
+    pub fn import_v1(&self, data: serde_json::Value) -> Result<ImportSummary, String> {
+        let imported = self.with_store_mut(|s| s.transaction(|s| migrate::import(s, &data)))?;
+        for (id, key) in &imported.keys {
+            self.host.set_secret(id, key)?;
+        }
+        self.with_store(|s| {
+            let mut st = load_settings(s);
+            st.imported_v1 = true;
+            settings::save_settings(s, &st)
+        })?;
+        Ok(imported.summary)
+    }
+}
