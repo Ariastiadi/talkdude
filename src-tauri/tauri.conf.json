@@ -1,19 +1,40 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "talkdude",
-  "version": "1.6.1",
+  "version": "2.0.0",
   "identifier": "io.github.ariastiadi.talkdude",
   "build": {
-    "beforeDevCommand": "bun run dev",
+    "beforeDevCommand": {
+      "script": "trunk serve",
+      "cwd": "../ui",
+      "wait": false
+    },
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run build",
-    "frontendDist": "../dist"
+    "beforeBuildCommand": {
+      "script": "trunk build --release",
+      "cwd": "../ui"
+    },
+    "frontendDist": "../ui/dist"
   },
   "app": {
     "windows": [],
     "security": {
-      "csp": null
-    }
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost",
+        "media-src": "'self' blob:",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-src": "'none'"
+      },
+      "freezePrototype": true
+    },
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
