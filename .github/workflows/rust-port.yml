@@ -10,7 +10,6 @@ on:
       - 'ui/**'
       - 'src-tauri/src/app/**'
       - 'src-tauri/Cargo.toml'
-      - 'src-tauri/tauri.rust.conf.json'
       - 'tests/rust-ui.mjs'
       - '.github/workflows/rust-port.yml'
   workflow_dispatch:

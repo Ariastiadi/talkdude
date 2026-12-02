@@ -42,8 +42,24 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: End-to-end tests
+      - name: End-to-end tests (talkdude 1 web app, used by the Windows Edge version)
         run: node tests/e2e.mjs
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Core tests (providers, streaming, memory, web, markdown safety)
+        run: cargo test --manifest-path crates/core/Cargo.toml --features net
+
+      - name: Build the Rust UI
+        run: |
+          bash scripts/setup-trunk.sh
+          cd ui && trunk build --release
+
+      - name: End-to-end tests (talkdude 2 screen)
+        run: node tests/rust-ui.mjs ui/dist
 
   build-linux:
     name: Build Linux
@@ -59,6 +75,12 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Set up Trunk (Rust UI)
+        shell: bash
+        run: bash scripts/setup-trunk.sh
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -106,6 +128,12 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Set up Trunk (Rust UI)
+        shell: bash
+        run: bash scripts/setup-trunk.sh
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -186,7 +214,11 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android,wasm32-unknown-unknown
+
+      - name: Set up Trunk (Rust UI)
+        shell: bash
+        run: bash scripts/setup-trunk.sh
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -298,7 +330,7 @@ jobs:
           npx vite build --base ./ --outDir windows-edge/app
           cp src-tauri/icons/icon.ico windows-edge/talkdude.ico
           cd windows-edge
-          makensis -V2 -DVERSION="$(jq -r .version ../src-tauri/tauri.conf.json)" talkdude-edge.nsi
+          makensis -V2 -DVERSION="$(jq -r .version ../package.json)" talkdude-edge.nsi
           mkdir -p ../out
           zip -9 ../out/talkdude-windows-edge-setup.zip talkdude-windows-edge-setup.exe
           ls -lh ../out/
@@ -321,6 +353,12 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Set up Trunk (Rust UI)
+        shell: bash
+        run: bash scripts/setup-trunk.sh
 
       - name: Cache Cargo
         uses: actions/cache@v4
