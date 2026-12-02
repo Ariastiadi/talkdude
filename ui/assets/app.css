@@ -307,3 +307,17 @@ button:disabled { cursor: default; opacity: .45; }
 .form-head { margin: 8px 0 0; font-size: 15px; }
 .dev-row.chosen { border-color: var(--md-sys-color-outline); }
 .plain-select { width: 100%; padding: 10px 12px; border-radius: var(--md-sys-shape-corner-small); border: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface); color: var(--md-sys-color-on-surface); font-size: 15px; }
+
+/* Code blocks */
+.md .code { margin: .6em 0; border: 1px solid var(--md-sys-color-outline-variant); border-radius: 14px; overflow: hidden; background: var(--md-sys-color-surface-container); }
+.md .code pre { margin: 0; border: 0; border-radius: 0; }
+.code-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--md-sys-color-outline-variant); font-size: 12px; }
+.code-lang { flex: 1; font-family: var(--td-dot-font); font-weight: 700; color: var(--md-sys-color-on-surface-variant); }
+.code-btn { border: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface); border-radius: var(--md-sys-shape-corner-full); padding: 3px 10px; font-size: 12px; }
+.code-btn[data-act=run] { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); border-color: transparent; }
+.code-out { white-space: pre-wrap; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; padding: 8px 12px; border-top: 1px dashed var(--md-sys-color-outline-variant); max-height: 260px; overflow-y: auto; }
+.code-out.bad { color: var(--td-accent); }
+.variants { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--md-sys-color-on-surface-variant); }
+.variant-count { min-width: 30px; text-align: center; }
+.export-btn { margin-left: auto; }
+.file-btn { cursor: pointer; }
