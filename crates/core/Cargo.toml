@@ -1,6 +1,6 @@
 [package]
 name = "talkdude-core"
-version = "2.0.0"
+version = "2.0.1"
 description = "talkdude core: providers, streaming, markdown (shared by the app backend and the Rust UI)"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -8,18 +8,27 @@ publish = false
 
 [features]
 default = []
-# Native HTTP streaming (used by the Tauri backend, not by the WebAssembly UI).
-net = ["dep:reqwest", "dep:futures-util", "dep:tokio"]
+# HTTP streaming for the app backend (native, and the browser version's worker).
+net = ["dep:reqwest", "dep:futures-util", "dep:tokio", "dep:gloo-timers"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case", "unicode-gencat"] }
+latex2mathml = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+futures-util = { version = "0.3", optional = true, default-features = false, features = ["std", "async-await-macro"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "0.12.28", optional = true, default-features = false, features = ["stream", "rustls-tls"] }
-futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 tokio = { version = "1", optional = true, features = ["sync", "time", "macros"] }
+gloo-timers = { version = "0.3", optional = true, features = ["futures"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+reqwest = { version = "0.12.28", optional = true, default-features = false, features = ["stream"] }
+tokio = { version = "1", optional = true, features = ["sync", "macros"] }
+gloo-timers = { version = "0.3", optional = true, features = ["futures"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
