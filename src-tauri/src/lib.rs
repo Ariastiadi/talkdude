@@ -4,10 +4,9 @@ mod llm_core;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_fs::init());
+        .plugin(tauri_plugin_opener::init());
 
     // android-fs uses MediaStore for public writes, bypassing scoped storage
     // restrictions that block std::fs on API 29+.
@@ -56,16 +55,32 @@ pub fn run() {
             app::td_provider_models,
             app::td_settings,
             app::td_settings_save,
+            app::td_persona,
+            app::td_persona_save,
             app::td_conversations,
             app::td_messages,
             app::td_conversation_create,
             app::td_conversation_rename,
             app::td_conversation_model,
+            app::td_conversation_pin,
             app::td_conversation_delete,
+            app::td_conversations_delete_all,
             app::td_message_add,
+            app::td_message_edit,
             app::td_messages_truncate,
-            app::td_chat,
             app::td_chat_stop,
+            app::td_extract,
+            app::td_notes,
+            app::td_note_add,
+            app::td_note_update,
+            app::td_note_delete,
+            app::td_notes_clear,
+            app::td_characters,
+            app::td_character_save,
+            app::td_character_delete,
+            app::td_device_models,
+            app::td_import_v1,
+            app::answer::td_chat,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -136,7 +136,7 @@ async fn download_to(
     cancel: &AtomicBool,
     on_progress: &Channel<u64>,
 ) -> Result<(), String> {
-    let client = tauri_plugin_http::reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         // A stalled connection (e.g. Wi-Fi to mobile data) ends instead of hanging forever.
         .read_timeout(Duration::from_secs(40))
