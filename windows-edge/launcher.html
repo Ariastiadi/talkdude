@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>talkdude</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #000; color: #fff; font: 16px system-ui, sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; text-align: center; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #d71921; margin-right: 8px; }
+  p { color: #aaa; max-width: 420px; line-height: 1.5; }
+  #help { opacity: 0; animation: show 0s 6s forwards; }
+  @keyframes show { to { opacity: 1; } }
+</style>
+</head>
+<body>
+  <div>
+    <h1><span class="dot"></span>talkdude</h1>
+    <p>Opening…</p>
+    <p id="help">If talkdude doesn't open, start it from the talkdude shortcut on the desktop or in the Start menu.</p>
+  </div>
+  <!-- The talkdude extension (loaded by the shortcut) opens chrome-extension://mgloacfdanipppefabiefkgjdbcblcbp/index.html -->
+</body>
+</html>

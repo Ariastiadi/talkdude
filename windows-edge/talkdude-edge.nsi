@@ -1,10 +1,11 @@
-; talkdude for Windows (Edge app). Installs the talkdude web app files, the
-; small "talkdude helper" Edge extension (lets the talkdude page search the web
-; and read links) and shortcuts that open the app in Microsoft Edge's app mode.
-; No admin needed, and nothing unsigned runs after install (Edge runs the app),
-; so Smart App Control does not block it.
-; Build (see .github/workflows/release.yml): put the `vite build --base ./` output in app\
-; and the app icon as talkdude.ico, then run: makensis -DVERSION=x.y.z talkdude-edge.nsi
+; talkdude for Windows (Edge app). Installs talkdude as an Edge extension
+; (the screen and the app engine are Rust compiled to WebAssembly), a start
+; page, and shortcuts that open it in Microsoft Edge's app mode. No admin needed,
+; and nothing unsigned runs after install (Edge runs the app), so Smart App
+; Control does not block it.
+; Build (see .github/workflows/release.yml): scripts/build-edge.sh talkdude-edge
+; (in this folder), put the app icon here as talkdude.ico, then run:
+; makensis -DVERSION=x.y.z talkdude-edge.nsi
 Unicode true
 !define APPNAME "talkdude"
 !ifndef VERSION
@@ -71,12 +72,17 @@ UninstPage uninstConfirm
 UninstPage instfiles
 
 Section "Install"
+  ; Replace the program files (talkdude 1 for Edge had a different layout).
+  ; Chats and settings live in the Edge profile, not here, so they stay.
+  RMDir /r "$INSTDIR\helper"
+  RMDir /r "$INSTDIR\assets"
+  RMDir /r "$INSTDIR\fonts"
+  RMDir /r "$INSTDIR\app"
+  SetOutPath "$INSTDIR\app"
+  File /r "talkdude-edge\app\*.*"
   SetOutPath "$INSTDIR"
-  File /r "app\*.*"
+  File "talkdude-edge\index.html"
   File "talkdude.ico"
-  SetOutPath "$INSTDIR\helper"
-  File /r "helper\*.*"
-  SetOutPath "$INSTDIR"
 
   ; Find Microsoft Edge.
   ReadRegStr $EDGE HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe" ""
@@ -91,8 +97,8 @@ Section "Install"
   StrCpy $URL "file:///$URL"
 
   CreateDirectory "$LOCALAPPDATA\talkdude-edge"
-  CreateShortCut "$SMPROGRAMS\talkdude.lnk" "$EDGE" '--app="$URL" --user-data-dir="$LOCALAPPDATA\talkdude-edge\profile" --load-extension="$INSTDIR\helper" --disable-features=DisableLoadExtensionCommandLineSwitch --allow-file-access-from-files --no-first-run' "$INSTDIR\talkdude.ico" 0
-  CreateShortCut "$DESKTOP\talkdude.lnk" "$EDGE" '--app="$URL" --user-data-dir="$LOCALAPPDATA\talkdude-edge\profile" --load-extension="$INSTDIR\helper" --disable-features=DisableLoadExtensionCommandLineSwitch --allow-file-access-from-files --no-first-run' "$INSTDIR\talkdude.ico" 0
+  CreateShortCut "$SMPROGRAMS\talkdude.lnk" "$EDGE" '--app="$URL" --user-data-dir="$LOCALAPPDATA\talkdude-edge\profile" --load-extension="$INSTDIR\app" --disable-features=DisableLoadExtensionCommandLineSwitch --allow-file-access-from-files --no-first-run' "$INSTDIR\talkdude.ico" 0
+  CreateShortCut "$DESKTOP\talkdude.lnk" "$EDGE" '--app="$URL" --user-data-dir="$LOCALAPPDATA\talkdude-edge\profile" --load-extension="$INSTDIR\app" --disable-features=DisableLoadExtensionCommandLineSwitch --allow-file-access-from-files --no-first-run' "$INSTDIR\talkdude.ico" 0
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\talkdude-edge" "DisplayName" "talkdude (Edge app)"
