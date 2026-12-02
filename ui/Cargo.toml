@@ -1,10 +1,14 @@
 [package]
 name = "talkdude-ui"
-version = "2.0.0"
+version = "2.0.1"
 description = "talkdude screen, written in Rust (Leptos) and compiled to WebAssembly"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
+
+[features]
+# talkdude for Microsoft Edge: commands go to the worker in web/.
+web = []
 
 [dependencies]
 talkdude-core = { path = "../crates/core" }
@@ -23,6 +27,7 @@ web-sys = { version = "0.3", features = [
   "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "AudioContext", "AudioContextOptions",
   "AudioContextState", "BaseAudioContext", "AudioNode", "AudioParam", "GainNode", "ScriptProcessorNode",
   "AudioProcessingEvent", "AudioBuffer", "MediaStreamAudioSourceNode", "AudioDestinationNode",
+  "Worker", "MessageEvent", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlVideoElement", "HtmlMediaElement",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

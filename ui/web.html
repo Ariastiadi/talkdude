@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="color-scheme" content="light dark" />
+    <title>talkdude</title>
+    <link data-trunk rel="icon" href="assets/logo.svg" />
+    <link data-trunk rel="css" href="assets/theme.css" />
+    <link data-trunk rel="css" href="assets/app.css" />
+    <link data-trunk rel="rust" data-wasm-opt="z" data-bin="talkdude-ui" data-cargo-features="web" />
+    <link data-trunk rel="rust" href="../web/Cargo.toml" data-bin="talkdude-web" data-type="worker" data-wasm-opt="3" data-loader-shim />
+  </head>
+  <body></body>
+</html>
