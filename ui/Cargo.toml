@@ -20,6 +20,9 @@ web-sys = { version = "0.3", features = [
   "SpeechSynthesis", "SpeechSynthesisUtterance", "SpeechSynthesisVoice", "SpeechSynthesisEvent", "SpeechSynthesisErrorEvent",
   "IdbFactory", "IdbDatabase", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "IdbObjectStore",
   "IdbVersionChangeEvent", "DomStringList", "EventTarget",
+  "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "AudioContext", "AudioContextOptions",
+  "AudioContextState", "BaseAudioContext", "AudioNode", "AudioParam", "GainNode", "ScriptProcessorNode",
+  "AudioProcessingEvent", "AudioBuffer", "MediaStreamAudioSourceNode", "AudioDestinationNode",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
