@@ -4,10 +4,12 @@ mod bridge;
 mod characters;
 mod files;
 mod icons;
+mod mic;
 mod migrate;
 mod settings;
 mod speech;
 mod state;
+mod voice;
 
 use leptos::html;
 use leptos::prelude::*;
@@ -64,6 +66,9 @@ fn App() -> impl IntoView {
             </main>
             <Show when=move || c.settings_open.get()>
                 <settings::SettingsDialog />
+            </Show>
+            <Show when=move || c.voice_open.get()>
+                <voice::VoiceChat />
             </Show>
             <Show when=move || c.toast.get().is_some()>
                 <div class="toast" role="status">{move || c.toast.get().unwrap_or_default()}</div>
@@ -477,6 +482,45 @@ fn Welcome() -> impl IntoView {
     }
 }
 
+/// Mic button: first tap records, second tap turns the speech into text in the box.
+fn dictate(c: Ctx, text: RwSignal<String>, area: NodeRef<html::Textarea>) {
+    match c.dictation.get_untracked() {
+        0 => {
+            if !mic::ready(c) {
+                return;
+            }
+            c.dictation.set(1);
+            spawn_local(async move {
+                if let Err(e) = mic::start(|_| {}).await {
+                    c.dictation.set(0);
+                    c.notify(e);
+                }
+            });
+        }
+        1 => {
+            let pcm = mic::stop();
+            c.dictation.set(2);
+            spawn_local(async move {
+                match mic::transcribe(c, pcm).await {
+                    Ok(t) if t.trim().is_empty() => c.notify("I didn't catch that. Try again a bit closer to the mic."),
+                    Ok(t) => {
+                        let cur = text.get_untracked();
+                        let joined = if cur.trim().is_empty() { t } else { format!("{} {}", cur.trim_end(), t) };
+                        text.set(joined.clone());
+                        if let Some(el) = area.get_untracked() {
+                            el.set_value(&joined);
+                            let _ = el.focus();
+                        }
+                    }
+                    Err(e) => c.notify(e),
+                }
+                c.dictation.set(0);
+            });
+        }
+        _ => {}
+    }
+}
+
 #[component]
 fn Composer() -> impl IntoView {
     let c = ctx();
@@ -557,6 +601,13 @@ fn Composer() -> impl IntoView {
                         }
                     }
                 ></textarea>
+                <button class="icon-btn tool-btn mic-btn" class:rec=move || c.dictation.get() == 1 class:wait=move || c.dictation.get() == 2
+                    title=move || match c.dictation.get() { 1 => "Stop and write what I said", 2 => "Writing what you said…", _ => "Speak instead of typing" }
+                    aria-label="Dictate" disabled=move || c.dictation.get() == 2
+                    on:click=move |_| dictate(c, text, area)>{icons::mic()}</button>
+                <Show when=move || !c.busy() && text.with(|t| t.trim().is_empty()) && c.attachments.with(|a| a.is_empty()) && c.dictation.get() == 0>
+                    <button class="icon-btn tool-btn wave-btn" title="Voice chat" aria-label="Voice chat" on:click=move |_| voice::open(c)>{icons::wave()}</button>
+                </Show>
                 <Show
                     when=move || c.busy()
                     fallback=move || view! {

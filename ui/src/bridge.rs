@@ -88,6 +88,8 @@ pub struct Settings {
     #[serde(default = "one")]
     pub speech_rate: f32,
     pub imported_v1: bool,
+    pub stt_model: String,
+    pub stt_language: String,
 }
 
 impl Default for Settings {
@@ -102,8 +104,35 @@ impl Default for Settings {
             auto_read: false,
             speech_rate: 1.0,
             imported_v1: false,
+            stt_model: "tiny".into(),
+            stt_language: "auto".into(),
         }
     }
+}
+
+#[derive(serde::Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SttModelInfo {
+    pub key: String,
+    pub name: String,
+    pub url: String,
+    pub file: String,
+    pub size: u64,
+    pub note: String,
+    pub downloaded: bool,
+}
+
+pub async fn stt_models() -> Result<Vec<SttModelInfo>, String> {
+    call("td_stt_models", args! {}).await
+}
+pub async fn transcribe(audio_b64: &str, model: &str, language: &str) -> Result<String, String> {
+    call("td_transcribe", args! { "audio": audio_b64, "model": model, "language": language }).await
+}
+pub async fn transcribe_stop() -> Result<(), String> {
+    call0("td_transcribe_stop", args! {}).await
+}
+pub async fn stt_unload() -> Result<(), String> {
+    call0("td_stt_unload", args! {}).await
 }
 
 #[derive(serde::Deserialize, Clone, PartialEq, Debug)]

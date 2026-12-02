@@ -13,7 +13,8 @@ use talkdude_core::{
     StreamEvent,
 };
 
-use crate::bridge::{self, DeviceModelInfo, Settings};
+use crate::bridge::{self, DeviceModelInfo, Settings, SttModelInfo};
+use crate::voice::Phase;
 
 /// The answer being written right now.
 #[derive(Clone, Default, PartialEq)]
@@ -69,6 +70,15 @@ pub struct Ctx {
     pub loaded: RwSignal<bool>,
     pub speaking: RwSignal<Option<String>>,
     pub editing: RwSignal<Option<String>>,
+    pub stt: RwSignal<Vec<SttModelInfo>>,
+    /// Dictation: 0 idle, 1 recording, 2 turning speech into text.
+    pub dictation: RwSignal<u8>,
+    pub voice_open: RwSignal<bool>,
+    pub voice_run: RwSignal<u64>,
+    pub voice_phase: RwSignal<Phase>,
+    pub voice_level: RwSignal<f32>,
+    pub voice_tap: RwSignal<bool>,
+    pub voice_heard: RwSignal<String>,
     run_counter: RwSignal<u64>,
 }
 
@@ -104,6 +114,14 @@ impl Ctx {
             loaded: RwSignal::new(false),
             speaking: RwSignal::new(None),
             editing: RwSignal::new(None),
+            stt: RwSignal::new(vec![]),
+            dictation: RwSignal::new(0),
+            voice_open: RwSignal::new(false),
+            voice_run: RwSignal::new(0),
+            voice_phase: RwSignal::new(Phase::Listening),
+            voice_level: RwSignal::new(0.0),
+            voice_tap: RwSignal::new(false),
+            voice_heard: RwSignal::new(String::new()),
             run_counter: RwSignal::new(0),
         }
     }
@@ -143,6 +161,9 @@ impl Ctx {
             if let Ok(d) = bridge::device_models().await {
                 self.device.set(d);
             }
+            if let Ok(m) = bridge::stt_models().await {
+                self.stt.set(m);
+            }
             if let Ok(p) = bridge::persona().await {
                 self.persona.set(p);
             }
@@ -173,6 +194,9 @@ impl Ctx {
             }
             if let Ok(d) = bridge::device_models().await {
                 self.device.set(d);
+            }
+            if let Ok(m) = bridge::stt_models().await {
+                self.stt.set(m);
             }
             self.fix_selected_model();
         });

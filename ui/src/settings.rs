@@ -499,6 +499,72 @@ fn Voice() -> impl IntoView {
     let c = ctx();
     view! {
         <div class="form">
+            <h3 class="form-head">"Speaking to talkdude"</h3>
+            <p class="hint">"Tap the mic in the message box to speak instead of typing, or the wave button for a hands-free voice chat. Your voice is turned into text on this device with Whisper; only the text goes to the AI."</p>
+            <div class="prov-list">
+                <For each=move || c.stt.get() key=|m| (m.key.clone(), m.downloaded) let(m)>
+                    {
+                        let (file, url, size, key) = (m.file.clone(), m.url.clone(), m.size, m.key.clone());
+                        let fp = file.clone();
+                        let progress = Signal::derive(move || c.downloads.with(|d| d.get(&fp).copied()));
+                        let k_sel = key.clone();
+                        let selected = move || c.settings.with(|s| s.stt_model == k_sel);
+                        view! {
+                            <div class="dev-row" class:chosen=selected.clone()>
+                                <div class="prov-name">{m.name.clone()}<span class="dev-size">{gb(m.size)}</span></div>
+                                <div class="prov-meta">{m.note.clone()}</div>
+                                {move || progress.get().map(|p| view! {
+                                    <div class="bar"><div class="bar-fill" style=format!("width:{:.1}%", p * 100.0)></div></div>
+                                })}
+                                <div class="form-actions">
+                                    {if m.downloaded {
+                                        let (k, f) = (key.clone(), file.clone());
+                                        let sel2 = selected.clone();
+                                        view! {
+                                            <Show when=move || !sel2() fallback=|| view! { <span class="status ok">"In use"</span> }>
+                                                {
+                                                    let k = k.clone();
+                                                    view! { <button class="btn-primary" on:click=move |_| { let k = k.clone(); c.settings.update(|s| s.stt_model = k); c.save_settings(); }>"Use"</button> }
+                                                }
+                                            </Show>
+                                            <button class="btn" on:click=move |_| {
+                                                let f = f.clone();
+                                                spawn_local(async move {
+                                                    let _ = bridge::stt_unload().await;
+                                                    let _ = bridge::device_delete(&f).await;
+                                                    c.reload_providers();
+                                                });
+                                            }>{icons::trash()}<span>"Remove"</span></button>
+                                        }.into_any()
+                                    } else {
+                                        let (f, u, k) = (file.clone(), url.clone(), key.clone());
+                                        view! {
+                                            <Show when=move || progress.get().is_none()>
+                                                {
+                                                    let (f, u, k) = (f.clone(), u.clone(), k.clone());
+                                                    view! { <button class="btn-primary" on:click=move |_| {
+                                                        c.settings.update(|s| s.stt_model = k.clone());
+                                                        c.save_settings();
+                                                        c.download(f.clone(), u.clone(), size);
+                                                    }>{icons::download()}<span>{format!("Download ({})", gb(size))}</span></button> }
+                                                }
+                                            </Show>
+                                        }.into_any()
+                                    }}
+                                </div>
+                            </div>
+                        }
+                    }
+                </For>
+            </div>
+            <label>"Language you speak"
+                <select class="plain-select" on:change=move |ev| { let v = event_target_value(&ev); c.settings.update(|s| s.stt_language = v); c.save_settings(); }>
+                    {[("auto", "Indonesian or English (automatic)"), ("id", "Indonesian"), ("en", "English"), ("any", "Any language (automatic)")].into_iter().map(|(v, l)| {
+                        view! { <option value=v selected=move || c.settings.with(|s| s.stt_language == v)>{l}</option> }
+                    }).collect_view()}
+                </select>
+            </label>
+            <h3 class="form-head">"Reading answers aloud"</h3>
             <label class="radio">
                 <input type="checkbox" prop:checked=move || c.settings.with(|s| s.auto_read)
                     on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.auto_read = on); c.save_settings(); } />
@@ -511,7 +577,7 @@ fn Voice() -> impl IntoView {
             <div class="form-actions">
                 <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice".into(), "Hi! This is how talkdude sounds. Halo, ini suara talkdude.")>{icons::speaker()}<span>"Test voice"</span></button>
             </div>
-            <p class="hint">"Uses your device's own voices. Tap the speaker under an answer to read it aloud; tap again to stop."</p>
+            <p class="hint">"Answers are read with your device's own voices. Tap the speaker under an answer to read it aloud; tap again to stop."</p>
         </div>
     }
 }
