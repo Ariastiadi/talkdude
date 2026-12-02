@@ -136,9 +136,13 @@ const mock = () => {
         }
         const pieces = last.includes("slow")
           ? Array.from({ length: 40 }, (_, i) => `word${i} `)
+          : last.includes("math please") ? ["The area is $\\pi r^2$.\n\n$$\\frac{a}{b}$$\n"]
+          : last.includes("picture please") ? ["Here is your picture."]
           : last.includes("code please") ? ["Try this:\n\n```js\nconst xs = [1, 2, 3];\nconsole.log(xs.map(x => x * 2).join(','));\n```\n\n```js\nnope(\n```\n"]
           : ["Hello! Here is **bo", "ld** text, ", "<img src=x onerror=\"window.__xss=1\"> ", "and [a link](https://example.com).", `\n\nRun ${db.calls.filter((c) => c === "td_chat").length}`];
         ch.onmessage({ type: "thinking", value: "Let me think." });
+        const picture = last.includes("picture please") ? { mime: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" } : null;
+        if (picture) ch.onmessage({ type: "image", value: picture });
         let text = "";
         for (const p of pieces) {
           if (r.stop) break;
@@ -155,7 +159,7 @@ const mock = () => {
           Object.assign(old, { text, thinking: "Let me think.", sources, error: null, variant: old.variants.length - 1 });
           return old;
         }
-        const m = { id: id(), conversationId: a.conversationId, role: "model", text, thinking: "Let me think.", images: [], error: null, created: Date.now(), files: [], sources, variants: [], variant: 0 };
+        const m = { id: id(), conversationId: a.conversationId, role: "model", text, thinking: "Let me think.", images: picture ? [picture] : [], error: null, created: Date.now(), files: [], sources, variants: [], variant: 0 };
         db.msgs.push(m);
         return m;
       }
@@ -171,6 +175,8 @@ const mock = () => {
         catch (e) { return { output: out.join("\n"), error: String(e) }; }
       }
       case "td_export_chat": db.exported = a.conversationId; return "/home/u/Downloads/chat.md";
+      case "td_save_file": db.savedFile = a.name; return "/home/u/Downloads/" + a.name;
+      case "td_message_set_text": { const m = db.msgs.find((x) => x.id === a.messageId); m.text = a.text; return m; }
       case "td_backup": return "/home/u/Downloads/talkdude-backup-2026-12-02.json";
       case "td_restore": {
         const b = JSON.parse(a.data);
@@ -213,19 +219,21 @@ async function run(viewport) {
 {
   const { page, errors } = await run({ width: 1200, height: 800 });
   await page.waitForSelector(".welcome");
-  await page.waitForSelector(".welcome >> text=Add AI provider");
+  await page.waitForSelector(".welcome >> text=Download and start");
+  await page.waitForSelector(".welcome >> text=Get a free key at Google AI Studio");
+  check("first start offers on-device AI and a free Gemini key", true);
   check("welcome asks for a provider", true);
   check("window shown", (await page.evaluate(() => __db.calls)).includes("plugin:window|show"));
 
   // Add Groq with a key.
-  await page.click(".welcome >> text=Add AI provider");
-  await page.selectOption(".add-row select", "groq");
-  await page.click(".add-row .btn-primary");
-  await page.fill("input[type=password]", "gsk_test_key");
+  await page.click(".welcome >> text=Other AI providers");
+  await page.selectOption(".dialog .add-row select", "groq");
+  await page.click(".dialog .add-row .btn-primary");
+  await page.fill(".dialog input[type=password]", "gsk_test_key");
   await page.click(".form-actions >> text=Save");
   await page.waitForSelector(".status.ok");
-  check("key saved, field emptied", (await page.inputValue("input[type=password]")) === "");
-  check("key placeholder says saved", (await page.getAttribute("input[type=password]", "placeholder")).startsWith("Saved"));
+  check("key saved, field emptied", (await page.inputValue(".dialog input[type=password]")) === "");
+  check("key placeholder says saved", (await page.getAttribute(".dialog input[type=password]", "placeholder")).startsWith("Saved"));
   await page.click(".form-actions >> text=Test & get models");
   await page.waitForSelector(".status.ok >> text=Connected");
   check("test connection", true);
@@ -316,6 +324,45 @@ async function run(viewport) {
   const copied = await page.evaluate(() => navigator.clipboard.readText().catch(() => ""));
   check("copy code", copied.includes("xs.map"), copied.slice(0, 40));
   if (process.env.SHOT_CODE) await page.screenshot({ path: process.env.SHOT_CODE });
+  check("code is coloured", (await page.$$(".msg.model:not(.live) .code .hl-k")).length > 0);
+
+  // Math becomes MathML.
+  await page.fill(".composer textarea", "math please");
+  await page.click(".send-btn");
+  await page.waitForSelector(".msg.model:not(.live) .md math");
+  check("math shown", (await page.$$(".msg.model:not(.live) .md math")).length === 2);
+
+  // Pictures made by the AI, saved with Download.
+  await page.fill(".composer textarea", "picture please");
+  await page.click(".send-btn");
+  await page.waitForSelector(".msg.model:not(.live) .gen-image img");
+  await page.click(".msg.model:not(.live) .gen-image >> text=Download");
+  await page.waitForSelector(".toast >> text=talkdude-image-1.png");
+  check("AI picture shown and saved", await page.evaluate(() => __db.savedFile === "talkdude-image-1.png"));
+
+  // Edit an answer; pin an answer to memory.
+  await page.click('.msg.model:not(.live) >> nth=-1 >> [aria-label="Edit reply"]');
+  await page.fill(".msg.model .edit-box textarea", "Edited answer.");
+  await page.click(".msg.model .edit-box >> text=Save");
+  await page.waitForSelector(".msg.model:not(.live) >> text=Edited answer.");
+  check("answer edited", await page.evaluate(() => __db.msgs.some((m) => m.text === "Edited answer.")));
+  await page.click('.msg.model:not(.live) >> nth=-1 >> [aria-label="Pin to memory"]');
+  await page.waitForSelector(".toast >> text=Pinned to memory");
+  check("answer pinned to memory", await page.evaluate(() => __db.notes.some((n) => n.text === "Edited answer.")));
+
+  // Your instructions: added in Settings, switched in Tools, sent with the settings.
+  await page.click(".side-settings");
+  await page.click(".tab >> text=You & style");
+  await page.fill(".dialog input[placeholder='Add an instruction']", "Always answer in Indonesian");
+  await page.click(".dialog .add-row >> text=Add");
+  await page.waitForFunction(() => __db.settings.instructions && __db.settings.instructions.length === 1 && __db.settings.instructions[0].on);
+  check("instruction added", true);
+  await page.click(".dialog-head .icon-btn");
+  await page.click(".tools-btn");
+  await page.click(".ins-row");
+  await page.waitForFunction(() => __db.settings.instructions[0].on === false);
+  check("instruction switched off in Tools", true);
+  await page.click(".popup-backdrop");
 
   // Stop while streaming.
   await page.fill(".composer textarea", "please be slow");
@@ -357,9 +404,11 @@ async function run(viewport) {
 
   // Web search: status, then numbered sources under the answer.
   await page.click(".btn-new");
-  await page.click(".toggle >> text=Web");
+  await page.click(".tools-btn");
+  await page.click(".tool-row >> text=Web search");
   await page.waitForFunction(() => __db.settings.web === true);
-  check("web toggle on", true);
+  check("web search on from Tools", await page.isVisible(".active-chip >> text=Web"));
+  await page.click(".popup-backdrop");
   await page.fill(".composer textarea", "latest news?");
   await page.keyboard.press("Enter");
   await page.waitForSelector(".status-text >> text=Searching the web");
@@ -367,7 +416,8 @@ async function run(viewport) {
   await page.waitForSelector(".msg.model:not(.live) .sources");
   check("sources listed", (await page.textContent(".msg.model:not(.live) .sources summary")).includes("Sources (1)"));
   check("web option sent", await page.evaluate(() => __db.lastRequest.options.web === true));
-  await page.click(".toggle >> text=Web");
+  await page.click(".active-chip >> text=Web");
+  await page.waitForFunction(() => __db.settings.web === false);
 
   // Memory command shows a notice; Memory tab lists it.
   await page.fill(".composer textarea", "save to memory: I like kopi susu");
@@ -378,13 +428,14 @@ async function run(viewport) {
   await page.click(".side-settings");
   await page.click(".tab >> text=Memory");
   await page.waitForSelector(".note-row input");
-  check("memory listed", (await page.inputValue(".note-row input")) === "I like kopi susu");
-  await page.fill(".add-row input", "The user lives in Bandung");
-  await page.click(".add-row .btn-primary");
-  await page.waitForFunction(() => document.querySelectorAll(".note-row").length === 2);
+  check("memory listed", (await page.$$eval(".note-row input", (l) => l.map((x) => x.value))).includes("I like kopi susu"));
+  const notesBefore = (await page.$$(".note-row")).length;
+  await page.fill(".dialog .add-row input", "The user lives in Bandung");
+  await page.click(".dialog .add-row .btn-primary");
+  await page.waitForFunction((n) => document.querySelectorAll(".note-row").length === n + 1, notesBefore);
   check("memory added by hand", true);
   await page.click(".note-row >> nth=0 >> .icon-btn");
-  await page.waitForFunction(() => document.querySelectorAll(".note-row").length === 1);
+  await page.waitForFunction((n) => document.querySelectorAll(".note-row").length === n, notesBefore);
   check("memory deleted", true);
 
   // On-device model: download with progress, then use it.
@@ -398,8 +449,11 @@ async function run(viewport) {
   await page.click(".dev-row >> nth=1 >> text=Use");
   await page.waitForFunction(() => __db.settings.selectedModel === "device::qwen3.5-0.8b");
   check("device model selected", true);
-  await page.waitForSelector(".toggle >> text=Think");
-  check("think toggle for thinking model", true);
+  if (await page.isVisible(".dialog-head .icon-btn")) await page.click(".dialog-head .icon-btn");
+  await page.click(".tools-btn");
+  await page.waitForSelector(".tool-row >> text=Think first");
+  check("think switch for thinking model", true);
+  await page.click(".popup-backdrop");
   const groups = await page.$$eval(".model-picker optgroup", (g) => g.map((x) => x.label));
   check("device group in picker", groups[0] === "On this device", groups.join(","));
 
@@ -485,29 +539,50 @@ async function run(viewport) {
   await page.click(".side-link >> text=Characters");
   const card = { spec: "chara_card_v2", data: { name: "Mira", description: "Sky pirate", first_mes: "Ahoy!", creator_notes: "Pirate" } };
   await page.setInputFiles(".chars-head input[type=file]", { name: "mira.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(card)) });
-  await page.waitForSelector(".char-name >> text=Mira");
-  check("character card imported", true);
-  await page.click('[aria-label="Edit Mira"]');
-  await page.click(".char-form >> text=Export card");
+  await page.waitForSelector(".sheet-title >> text=Mira");
+  check("character card imported", await page.isVisible(".char-name >> text=Mira"));
+  await page.click(".sheet >> text=Export card");
   await page.waitForSelector(".toast >> text=card.json");
   check("character card exported", await page.evaluate(() => !!__db.exportedChar));
-  await page.click(".char-form >> text=Back");
+  await page.click(".sheet-scrim", { position: { x: 5, y: 5 } });
+  await page.click(".chip >> text=Mine");
+  check("category filter", (await page.$$(".char-card")).length === 1);
+  await page.click(".chip >> text=All");
   await page.click(".btn-new");
 
   // Characters: start a chat, greeting first, avatar in header.
   await page.click(".side-link >> text=Characters");
   await page.waitForSelector(".char-card");
-  await page.click(".char-main >> text=Sora");
+  await page.click(".char-card >> text=Sora");
+  await page.click(".sheet >> text=Chat");
   await page.waitForSelector(".msg.model >> text=Rough night?");
   check("character greeting", true);
   check("character in header", (await page.textContent(".char-title")).includes("Sora"));
   await page.click(".side-link >> text=Characters");
-  await page.click(".chars-head >> text=New character");
+  await page.click(".chars-head >> text=Create");
+  await page.click(".char-form >> text=Next");
+  check("creator asks for a name", (await page.textContent(".char-form .status.bad")).includes("name"));
   await page.fill(".char-form label:has-text('Name') input", "Budi");
+  await page.click(".emoji >> text=🦊");
+  await page.click(".char-form >> text=Next");
+  await page.click(".chip-picker >> text=Cheerful");
+  await page.click(".chip-picker >> text=Best friend");
+  await page.click(".char-form >> text=Next");
   await page.fill(".char-form label:has-text('First message') textarea", "Halo bos!");
-  await page.click(".char-form >> text=Save & chat");
+  await page.click(".char-form >> text=Create & chat");
   await page.waitForSelector(".msg.model >> text=Halo bos!");
-  check("own character", true);
+  const budi = await page.evaluate(() => __db.chars.find((c) => c.name === "Budi"));
+  check("own character with quick picks", budi.avatar === "🦊" && budi.traits[0] === "Cheerful" && budi.relation === "Best friend", JSON.stringify(budi).slice(0, 120));
+
+  // Pick several chats and delete them.
+  const before2 = (await page.$$(".conv")).length;
+  await page.click(".select-btn");
+  await page.click(".conv >> nth=0 >> .conv-check");
+  await page.click(".conv >> nth=1 >> .conv-check");
+  check("two chats picked", (await page.textContent(".select-count")).startsWith("2"));
+  await page.click('[aria-label="Delete selected"]');
+  await page.waitForFunction((n) => document.querySelectorAll(".conv").length === n - 2, before2);
+  check("picked chats deleted", true);
 
   // Search and pin.
   await page.fill(".side-search", "kopi");
@@ -519,7 +594,7 @@ async function run(viewport) {
   await page.hover(".conv >> nth=-1");
   await page.click(".conv >> nth=-1 >> [aria-label=Pin]");
   await page.waitForFunction((t) => document.querySelector(".conv .conv-title").textContent.includes(t.trim().slice(0, 8)), before);
-  check("pinned chat goes on top", true);
+  check("pinned chat goes on top", await page.isVisible(".side-label >> text=Pinned"));
 
   check("no errors in console", errors.length === 0, errors.join(" | "));
   await page.close();
@@ -527,7 +602,7 @@ async function run(viewport) {
 
 {
   // Phone.
-  const { page, errors } = await run({ width: 390, height: 800 });
+  const { page, errors } = await run({ width: 390, height: 800, deviceScaleFactor: 2 });
   await page.waitForSelector(".welcome");
   check("drawer hidden on phone", !(await page.evaluate(() => { const r = document.querySelector(".sidebar").getBoundingClientRect(); return r.right > 0; })));
   await page.click(".menu-btn");
@@ -536,6 +611,16 @@ async function run(viewport) {
   await page.click(".side-settings");
   check("settings full screen", await page.evaluate(() => document.querySelector(".dialog").getBoundingClientRect().width === 390));
   check("no horizontal scroll", await page.evaluate(() => document.documentElement.scrollWidth <= 390));
+  if (process.env.SHOT_SETTINGS) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    for (const t of ["AI providers", "On-device AI", "Voice", "Data"]) {
+      await page.click(`.tab >> text=${t}`);
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: process.env.SHOT_SETTINGS.replace(".png", `-${t.replace(/\W+/g, "")}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.click(".tab >> text=AI providers");
+  }
   check("no errors on phone", errors.length === 0, errors.join(" | "));
   await page.screenshot({ path: process.env.SHOT || "/tmp/td-phone.png" });
   await page.close();
