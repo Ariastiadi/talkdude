@@ -1,5 +1,6 @@
 //! talkdude core: everything that is the same in the app backend and the UI.
 
+pub mod cards;
 pub mod characters;
 pub mod device;
 pub mod markdown;

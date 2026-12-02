@@ -79,6 +79,9 @@ pub struct AnswerOptions {
     /// On-device thinking models: think first (slower, better).
     #[serde(default)]
     pub think: bool,
+    /// Write this answer again: a new version is added to that message.
+    #[serde(default)]
+    pub replace: Option<String>,
 }
 
 /// A request to a cloud provider (built by the backend).
@@ -158,6 +161,52 @@ pub struct Message {
     pub files: Vec<FileText>,
     #[serde(default)]
     pub sources: Vec<crate::web::Source>,
+    /// Other versions of an answer ("swipes"); empty when there is only one.
+    #[serde(default)]
+    pub variants: Vec<Variant>,
+    /// Which of `variants` is shown.
+    #[serde(default)]
+    pub variant: usize,
+}
+
+/// One version of an answer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Variant {
+    pub text: String,
+    pub thinking: String,
+    pub sources: Vec<crate::web::Source>,
+    pub error: Option<String>,
+}
+
+impl Message {
+    pub fn as_variant(&self) -> Variant {
+        Variant { text: self.text.clone(), thinking: self.thinking.clone(), sources: self.sources.clone(), error: self.error.clone() }
+    }
+    /// Shows version `i` (keeps the list).
+    pub fn show_variant(&mut self, i: usize) {
+        if let Some(v) = self.variants.get(i).cloned() {
+            self.text = v.text;
+            self.thinking = v.thinking;
+            self.sources = v.sources;
+            self.error = v.error;
+            self.variant = i;
+        }
+    }
+    /// Adds a new version of this answer and shows it.
+    pub fn push_variant(&mut self, v: Variant) {
+        if self.variants.is_empty() {
+            self.variants.push(self.as_variant());
+        } else {
+            let cur = self.as_variant();
+            if let Some(slot) = self.variants.get_mut(self.variant) {
+                *slot = cur;
+            }
+        }
+        self.variants.push(v);
+        let last = self.variants.len() - 1;
+        self.show_variant(last);
+    }
 }
 
 /// Separator in composite model ids: "providerId::model".
@@ -181,6 +230,21 @@ mod tests {
         let id = make_model_id("groq", "qwen/qwen3-32b");
         assert_eq!(split_model_id(&id), Some(("groq", "qwen/qwen3-32b")));
         assert_eq!(split_model_id("plain"), None);
+    }
+
+    #[test]
+    fn variants() {
+        let mut m = Message {
+            id: "m".into(), conversation_id: "c".into(), role: Role::Model, text: "one".into(), thinking: String::new(),
+            images: vec![], error: None, created: 0, files: vec![], sources: vec![], variants: vec![], variant: 0,
+        };
+        m.push_variant(Variant { text: "two".into(), ..Default::default() });
+        assert_eq!((m.text.as_str(), m.variants.len(), m.variant), ("two", 2, 1));
+        m.show_variant(0);
+        assert_eq!(m.text, "one");
+        m.push_variant(Variant { text: "three".into(), ..Default::default() });
+        assert_eq!(m.variants.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
+        assert_eq!(m.variant, 2);
     }
 
     #[test]

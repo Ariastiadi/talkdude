@@ -133,6 +133,8 @@ mod tests {
             created: 0,
             files: vec![FileText { name: "a.txt".into(), text: "hello".into(), truncated: false }],
             sources: vec![],
+            variants: vec![],
+            variant: 0,
         };
         let t = turns_from(&[m], 1000);
         assert_eq!(t[0].text, "[Attached file: a.txt]\nhello\n[End of file]\n\nSummarise");
