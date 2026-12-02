@@ -18,13 +18,22 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 
 // The fake backend: same commands and shapes as src-tauri/src/app/mod.rs.
 const mock = () => {
-  const db = { providers: [], keys: {}, settings: { systemPrompt: "", theme: "system", selectedModel: "" }, convs: [], msgs: [], calls: [], opened: [], stops: 0 };
+  const db = { providers: [], keys: {}, settings: { systemPrompt: "", theme: "system", selectedModel: "", learning: true, web: false, think: false, autoRead: false, speechRate: 1, importedV1: false },
+    persona: { name: "", description: "" }, convs: [], msgs: [], notes: [], chars: [], calls: [], opened: [], stops: 0, imported: null,
+    device: [
+      { key: "qwen2.5-0.5b", name: "Qwen 2.5 0.5B", url: "https://hf.example/q.gguf", size: 1000, ctx: 4096, visionUrl: null, visionSize: 0, thinks: false, note: "Small", file: "q.gguf", visionFile: null, downloaded: false, visionDownloaded: false },
+      { key: "qwen3.5-0.8b", name: "Qwen 3.5 0.8B", url: "https://hf.example/q35.gguf", size: 2000, ctx: 8192, visionUrl: "https://hf.example/mm.gguf", visionSize: 500, thinks: true, note: "Sees", file: "q35.gguf", visionFile: "mm.gguf", downloaded: false, visionDownloaded: false },
+    ] };
   window.__db = db;
   let n = 0;
   const id = () => `id${++n}`;
   class Channel { constructor() { this.onmessage = () => {}; } }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const running = {};
+  const builtins = [
+    { id: "builtin-sora", name: "Sora", avatar: "☕", tagline: "Night-shift barista", personality: "warm", scenario: "", greeting: "Oh, hey {{user}}. Rough night?", exampleDialogue: "", tags: [], builtIn: true, customized: false, updated: 0 },
+  ];
+  const allChars = () => [...db.chars.filter((c) => !c.id.startsWith("builtin-")), ...builtins.map((b) => db.chars.find((c) => c.id === b.id) ?? b)];
   async function invoke(cmd, a = {}) {
     db.calls.push(cmd);
     await sleep(5);
@@ -43,22 +52,78 @@ const mock = () => {
       case "td_provider_models": if (!db.keys[a.id]) throw "add an API key first."; return ["m-a", "m-b"];
       case "td_settings": return db.settings;
       case "td_settings_save": db.settings = a.settings; return null;
-      case "td_conversations": return [...db.convs].sort((x, y) => y.updated - x.updated);
+      case "td_persona": return db.persona;
+      case "td_persona_save": db.persona = a.persona; return null;
+      case "td_conversations": {
+        const list = [...db.convs].sort((x, y) => (y.pinned - x.pinned) || (y.updated - x.updated));
+        if (!a.query) return list;
+        const q = a.query.toLowerCase();
+        return list.filter((c) => c.title.toLowerCase().includes(q) || db.msgs.some((m) => m.conversationId === c.id && m.text.toLowerCase().includes(q)));
+      }
       case "td_messages": return db.msgs.filter((m) => m.conversationId === a.conversationId);
-      case "td_conversation_create": { const c = { id: id(), title: a.title, model: a.model, created: Date.now(), updated: Date.now() }; db.convs.push(c); return c; }
+      case "td_conversation_create": {
+        const ch = a.characterId ? allChars().find((c) => c.id === a.characterId) : null;
+        const c = { id: id(), title: ch ? ch.name : a.title, model: a.model, created: Date.now(), updated: Date.now(), characterId: ch ? ch.id : null, pinned: false };
+        db.convs.push(c);
+        if (ch) db.msgs.push({ id: id(), conversationId: c.id, role: "model", text: ch.greeting.replace("{{user}}", db.persona.name || "the user"), thinking: "", images: [], error: null, created: Date.now(), files: [], sources: [] });
+        return c;
+      }
       case "td_conversation_rename": db.convs.find((c) => c.id === a.id).title = a.title; return null;
       case "td_conversation_model": return null;
+      case "td_conversation_pin": db.convs.find((c) => c.id === a.id).pinned = a.pinned; return null;
       case "td_conversation_delete": db.convs = db.convs.filter((c) => c.id !== a.id); db.msgs = db.msgs.filter((m) => m.conversationId !== a.id); return null;
-      case "td_message_add": { const m = { ...a.message, id: a.message.id || id(), created: Date.now() }; db.msgs.push(m); return m; }
+      case "td_conversations_delete_all": db.convs = []; db.msgs = []; return null;
+      case "td_message_add": { const m = { files: [], sources: [], ...a.message, id: a.message.id || id(), created: Date.now() }; db.msgs.push(m); return m; }
+      case "td_message_edit": { const i = db.msgs.findIndex((m) => m.id === a.messageId); db.msgs[i].text = a.text; db.msgs.splice(i + 1); return null; }
       case "td_messages_truncate": { const i = db.msgs.findIndex((m) => m.id === a.messageId); if (i >= 0) db.msgs.splice(i); return null; }
       case "td_chat_stop": db.stops++; if (running[a.conversationId]) running[a.conversationId].stop = true; return null;
+      case "td_extract": {
+        const text = atob(a.data);
+        if (a.name.endsWith(".bin")) throw `${a.name}: this kind of file can't be read.`;
+        return { name: a.name, text, truncated: false };
+      }
+      case "td_notes": return db.notes;
+      case "td_note_add": db.notes.unshift({ id: id(), text: a.text, created: 1, updated: 1, uses: 0 }); return null;
+      case "td_note_update": db.notes.find((x) => x.id === a.id).text = a.text; return null;
+      case "td_note_delete": db.notes = db.notes.filter((x) => x.id !== a.id); return null;
+      case "td_notes_clear": db.notes = []; return null;
+      case "td_characters": return allChars();
+      case "td_character_save": { const c = { ...a.character }; if (!c.id) c.id = id(); c.builtIn = c.id.startsWith("builtin-"); c.customized = c.builtIn; c.updated = Date.now(); db.chars = db.chars.filter((x) => x.id !== c.id); db.chars.push(c); return c; }
+      case "td_character_delete": db.chars = db.chars.filter((x) => x.id !== a.id); return null;
+      case "td_device_models": return db.device;
+      case "llm_download": {
+        const m = db.device.find((d) => d.file === a.file || d.visionFile === a.file);
+        const size = m.file === a.file ? m.size : m.visionSize;
+        for (let k = 1; k <= 4; k++) { await sleep(60); a.onProgress.onmessage(size * k / 4); }
+        if (m.file === a.file) m.downloaded = true; else m.visionDownloaded = true;
+        return null;
+      }
+      case "llm_delete": { const m = db.device.find((d) => d.file === a.file); if (m) m.downloaded = false; return null; }
+      case "llm_cancel_download": return null;
+      case "td_import_v1": {
+        db.imported = a.data;
+        db.settings.importedV1 = true;
+        const convs = a.data.conversations || [];
+        for (const c of convs) db.convs.push({ id: c.id, title: c.title, model: c.model, created: 1, updated: 1, characterId: null, pinned: false });
+        return { conversations: convs.length, messages: (a.data.messages || []).length, providers: 1, notes: 0, characters: 0 };
+      }
       case "td_chat": {
         const ch = a.onEvent;
-        const req = a.request;
-        db.lastRequest = req;
-        if (!db.keys[req.providerId]) { ch.onmessage({ type: "error", value: "Groq: add an API key in Settings first." }); ch.onmessage({ type: "done" }); throw "Groq: add an API key in Settings first."; }
-        const last = req.turns[req.turns.length - 1].text;
+        const opt = a.options;
+        const turns = db.msgs.filter((m) => m.conversationId === a.conversationId);
+        db.lastRequest = { options: opt, turns, now: a.now };
+        const [pid] = opt.model.split("::");
+        if (pid !== "device" && !db.keys[pid]) { ch.onmessage({ type: "error", value: "Groq: add an API key in Settings first." }); ch.onmessage({ type: "done" }); throw "Groq: add an API key in Settings first."; }
+        const last = [...turns].reverse().find((t) => t.role === "user")?.text ?? "";
         const r = (running[a.conversationId] = { stop: false });
+        if (/^save to memory/i.test(last)) { db.notes.unshift({ id: id(), text: last.replace(/^save to memory:\s*/i, ""), created: 1, updated: 1, uses: 0 }); ch.onmessage({ type: "memory", value: "Saved to memory: " + last.replace(/^save to memory:\s*/i, "") }); }
+        let sources = [];
+        if (opt.web) {
+          ch.onmessage({ type: "status", value: "Searching the web…" });
+          await sleep(150);
+          sources = [{ url: "https://news.example/a", title: "News A" }];
+          ch.onmessage({ type: "sources", value: sources });
+        }
         const pieces = last.includes("slow")
           ? Array.from({ length: 40 }, (_, i) => `word${i} `)
           : ["Hello! Here is **bo", "ld** text, ", "<img src=x onerror=\"window.__xss=1\"> ", "and [a link](https://example.com).", `\n\nRun ${db.calls.filter((c) => c === "td_chat").length}`];
@@ -72,7 +137,7 @@ const mock = () => {
         }
         ch.onmessage({ type: "done" });
         if (r.stop && !text) return null;
-        const m = { id: id(), conversationId: a.conversationId, role: "model", text, thinking: "Let me think.", images: [], error: null, created: Date.now() };
+        const m = { id: id(), conversationId: a.conversationId, role: "model", text, thinking: "Let me think.", images: [], error: null, created: Date.now(), files: [], sources };
         db.msgs.push(m);
         return m;
       }
@@ -101,11 +166,12 @@ async function run(viewport) {
 {
   const { page, errors } = await run({ width: 1200, height: 800 });
   await page.waitForSelector(".welcome");
-  check("welcome asks for a provider", await page.isVisible("text=Add AI provider"));
+  await page.waitForSelector(".welcome >> text=Add AI provider");
+  check("welcome asks for a provider", true);
   check("window shown", (await page.evaluate(() => __db.calls)).includes("plugin:window|show"));
 
   // Add Groq with a key.
-  await page.click("text=Add AI provider");
+  await page.click(".welcome >> text=Add AI provider");
   await page.selectOption(".add-row select", "groq");
   await page.click(".add-row .btn-primary");
   await page.fill("input[type=password]", "gsk_test_key");
@@ -130,8 +196,8 @@ async function run(viewport) {
   await page.click(".form-actions >> text=Back");
 
   // Persona and theme.
-  await page.click(".tab >> text=Persona");
-  await page.fill(".form textarea", "Answer briefly.");
+  await page.click(".tab >> text=You & style");
+  await page.fill(".form textarea >> nth=1", "Answer briefly.");
   await page.click(".form-actions >> text=Save");
   await page.click(".tab >> text=Appearance");
   await page.click("text=Dark");
@@ -151,7 +217,8 @@ async function run(viewport) {
   check("thinking shown", await page.isVisible(".msg.model details.thinking"));
   check("chat in sidebar with title", (await page.textContent(".conv.active .conv-title")).includes("Hello there"));
   const req = await page.evaluate(() => __db.lastRequest);
-  check("system prompt + model sent", req.system === "Answer briefly." && req.model === "llama-3.3-70b-versatile" && req.providerId);
+  check("model and date sent", req.options.model.endsWith("::llama-3.3-70b-versatile") && req.now.length > 8, JSON.stringify(req.options));
+  check("persona/instructions saved", await page.evaluate(() => __db.settings.systemPrompt === "Answer briefly."));
   check("input cleared", (await page.inputValue(".composer textarea")) === "");
 
   // Links open outside the app.
@@ -168,7 +235,7 @@ async function run(viewport) {
   await page.fill(".composer textarea", "And again");
   await page.click(".send-btn");
   await page.waitForSelector(".msg.model:not(.live) >> text=Run 3");
-  const turns = (await page.evaluate(() => __db.lastRequest)).turns;
+  const turns = (await page.evaluate(() => __db.lastRequest)).turns.filter((t) => !t.error);
   if (process.env.SHOT_DESKTOP) await page.screenshot({ path: process.env.SHOT_DESKTOP });
   check("history sent in order", turns.map((t) => t.role).join(",") === "user,model,user", turns.map((t) => t.role).join(","));
 
@@ -194,7 +261,7 @@ async function run(viewport) {
   await page.waitForSelector(".welcome");
   await page.click(".conv >> nth=0");
   await page.waitForSelector(".msg.user");
-  await page.click(".conv.active .icon-btn");
+  await page.click('.conv.active [aria-label="Delete chat"]');
   await page.click(".danger-chip");
   await page.waitForSelector(".welcome");
   check("chat deleted", (await page.$$(".conv")).length === 0);
@@ -206,6 +273,112 @@ async function run(viewport) {
   await page.waitForSelector(".msg-error");
   check("missing key explained", (await page.textContent(".msg-error")).includes("API key"));
   check("composer usable again", await page.isVisible(".send-btn:not(.stop)"));
+
+  // Keys back for the rest.
+  await page.evaluate(() => { __db.keys = { [__db.providers[0].id]: "gsk" }; });
+
+  // Web search: status, then numbered sources under the answer.
+  await page.click(".btn-new");
+  await page.click(".toggle >> text=Web");
+  await page.waitForFunction(() => __db.settings.web === true);
+  check("web toggle on", true);
+  await page.fill(".composer textarea", "latest news?");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".status-text >> text=Searching the web");
+  check("search status shown", true);
+  await page.waitForSelector(".msg.model:not(.live) .sources");
+  check("sources listed", (await page.textContent(".msg.model:not(.live) .sources summary")).includes("Sources (1)"));
+  check("web option sent", await page.evaluate(() => __db.lastRequest.options.web === true));
+  await page.click(".toggle >> text=Web");
+
+  // Memory command shows a notice; Memory tab lists it.
+  await page.fill(".composer textarea", "save to memory: I like kopi susu");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".toast >> text=Saved to memory");
+  check("memory notice", true);
+  await page.waitForSelector(".send-btn:not(.stop)");
+  await page.click(".side-settings");
+  await page.click(".tab >> text=Memory");
+  await page.waitForSelector(".note-row input");
+  check("memory listed", (await page.inputValue(".note-row input")) === "I like kopi susu");
+  await page.fill(".add-row input", "The user lives in Bandung");
+  await page.click(".add-row .btn-primary");
+  await page.waitForFunction(() => document.querySelectorAll(".note-row").length === 2);
+  check("memory added by hand", true);
+  await page.click(".note-row >> nth=0 >> .icon-btn");
+  await page.waitForFunction(() => document.querySelectorAll(".note-row").length === 1);
+  check("memory deleted", true);
+
+  // On-device model: download with progress, then use it.
+  await page.click(".tab >> text=On-device AI");
+  await page.click(".dev-row >> nth=1 >> text=Download");
+  await page.waitForSelector(".bar-fill");
+  check("download progress shown", true);
+  await page.waitForSelector(".dev-row >> nth=1 >> text=Use");
+  await page.waitForSelector(".dev-row >> nth=1 >> text=Add picture support");
+  check("picture support offered", true);
+  await page.click(".dev-row >> nth=1 >> text=Use");
+  await page.waitForFunction(() => __db.settings.selectedModel === "device::qwen3.5-0.8b");
+  check("device model selected", true);
+  await page.waitForSelector(".toggle >> text=Think");
+  check("think toggle for thinking model", true);
+  const groups = await page.$$eval(".model-picker optgroup", (g) => g.map((x) => x.label));
+  check("device group in picker", groups[0] === "On this device", groups.join(","));
+
+  // Attachments: a text file and a picture go with the message.
+  await page.click(".btn-new");
+  await page.setInputFiles(".hidden-input", [
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Quarterly premium grew 12%.") },
+    { name: "dot.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") },
+  ]);
+  await page.waitForSelector(".attach-row .pic-chip img");
+  await page.waitForSelector(".attach-row .file-chip >> text=notes.txt");
+  check("attachments shown before sending", true);
+  await page.setInputFiles(".hidden-input", [{ name: "x.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 1]) }]);
+  await page.waitForSelector(".toast >> text=can't be read");
+  check("unreadable file explained", true);
+  await page.fill(".composer textarea", "What does this say?");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".msg.user .msg-img");
+  await page.waitForSelector(".msg.model:not(.live) .md");
+  const sent = await page.evaluate(() => __db.lastRequest.turns.find((t) => t.role === "user"));
+  check("file and picture saved with message", sent.files[0].text === "Quarterly premium grew 12%." && sent.images[0].mime === "image/jpeg", JSON.stringify(sent.files));
+  check("attach row cleared", (await page.$$(".attach-row")).length === 0);
+
+  // Edit the last message: answer is written again.
+  await page.click(".msg.user .edit-btn");
+  await page.fill(".edit-box textarea", "What does it say, briefly?");
+  await page.click(".edit-box >> text=Send");
+  await page.waitForSelector(".msg.user >> text=briefly");
+  await page.waitForSelector(".send-btn:not(.stop)");
+  check("edit resends", (await page.$$(".msg.model:not(.live)")).length === 1);
+
+  // Characters: start a chat, greeting first, avatar in header.
+  await page.click(".side-link >> text=Characters");
+  await page.waitForSelector(".char-card");
+  await page.click(".char-main >> text=Sora");
+  await page.waitForSelector(".msg.model >> text=Rough night?");
+  check("character greeting", true);
+  check("character in header", (await page.textContent(".char-title")).includes("Sora"));
+  await page.click(".side-link >> text=Characters");
+  await page.click(".chars-head >> text=New character");
+  await page.fill(".char-form label:has-text('Name') input", "Budi");
+  await page.fill(".char-form label:has-text('First message') textarea", "Halo bos!");
+  await page.click(".char-form >> text=Save & chat");
+  await page.waitForSelector(".msg.model >> text=Halo bos!");
+  check("own character", true);
+
+  // Search and pin.
+  await page.fill(".side-search", "kopi");
+  await page.waitForFunction(() => document.querySelectorAll(".conv").length === 1);
+  check("search chats", true);
+  await page.fill(".side-search", "");
+  await page.waitForFunction(() => document.querySelectorAll(".conv").length > 1);
+  const before = await page.textContent(".conv >> nth=-1");
+  await page.hover(".conv >> nth=-1");
+  await page.click(".conv >> nth=-1 >> [aria-label=Pin]");
+  await page.waitForFunction((t) => document.querySelector(".conv .conv-title").textContent.includes(t.trim().slice(0, 8)), before);
+  check("pinned chat goes on top", true);
 
   check("no errors in console", errors.length === 0, errors.join(" | "));
   await page.close();
@@ -224,6 +397,66 @@ async function run(viewport) {
   check("no horizontal scroll", await page.evaluate(() => document.documentElement.scrollWidth <= 390));
   check("no errors on phone", errors.length === 0, errors.join(" | "));
   await page.screenshot({ path: process.env.SHOT || "/tmp/td-phone.png" });
+  await page.close();
+}
+
+{
+  // talkdude 1.x data in IndexedDB is moved over on first start; keys are removed from it.
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto(url + "seed.html");
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const r = indexedDB.open("LumiAI", 60);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore("settings", { keyPath: "key" });
+      d.createObjectStore("conversations", { keyPath: "id" });
+      d.createObjectStore("messages", { keyPath: "id" });
+      d.createObjectStore("characters", { keyPath: "id" });
+    };
+    r.onsuccess = () => {
+      const d = r.result;
+      const tx = d.transaction(["settings", "conversations", "messages"], "readwrite");
+      tx.objectStore("settings").put({ key: "gemini_api_key", value: "AIzaOld" });
+      tx.objectStore("settings").put({ key: "talkdude_providers", value: [{ id: "p1", type: "openai", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", apiKey: "gsk_old", models: ["m"] }] });
+      tx.objectStore("conversations").put({ id: "old1", title: "Old chat", model: "p1::m", createdAt: 1, updatedAt: 2 });
+      tx.objectStore("messages").put({ id: "om1", conversationId: "old1", role: "user", createdAt: 1, parts: [{ type: "text", text: "hi" }] });
+      tx.oncomplete = () => { d.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+    r.onerror = () => reject(r.error);
+  }));
+  await page.addInitScript(mock);
+  await page.goto(url);
+  await page.waitForSelector(".conv-title >> text=Old chat");
+  check("1.x chats moved", true);
+  const imp = await page.evaluate(() => __db.imported);
+  check("1.x data sent to backend", imp.settings.some((s) => s.key === "gemini_api_key") && imp.messages.length === 1);
+  await page.waitForSelector(".toast >> text=Moved from talkdude 1");
+  const left = await page.evaluate(() => new Promise((resolve) => {
+    const r = indexedDB.open("LumiAI");
+    r.onsuccess = () => {
+      const tx = r.result.transaction("settings");
+      const g = tx.objectStore("settings").getAll();
+      g.onsuccess = () => resolve(g.result);
+    };
+  }));
+  check("old keys removed from 1.x storage", !left.some((s) => s.key === "gemini_api_key") && left.find((s) => s.key === "talkdude_providers").value[0].apiKey === "", JSON.stringify(left));
+  check("no errors in migration", errors.length === 0, errors.join(" | "));
+  await page.close();
+}
+
+{
+  // No 1.x data: nothing is created and the check is not repeated.
+  const page = await browser.newPage();
+  await page.addInitScript(mock);
+  await page.goto(url);
+  await page.waitForSelector(".welcome");
+  await page.waitForFunction(() => __db.settings.importedV1 === true);
+  check("fresh install marks import done", true);
+  const dbs = await page.evaluate(() => indexedDB.databases());
+  check("no empty 1.x database created", !dbs.some((d) => d.name === "LumiAI"), JSON.stringify(dbs));
   await page.close();
 }
 
