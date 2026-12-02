@@ -67,3 +67,7 @@ The **Run** button for Python code uses [Pyodide](https://github.com/pyodide/pyo
 ## Qwen 3.5
 
 The optional on-device Qwen 3.5 models and their vision projectors are made by the Qwen team (Alibaba Cloud), Apache License 2.0, and are downloaded from Hugging Face (bartowski's GGUF builds) only if you choose them.
+
+## talkdude 2 (Rust)
+
+talkdude 2's screen and app core use these Rust libraries, each under its own license: [Leptos](https://github.com/leptos-rs/leptos) (MIT), [wasm-bindgen](https://github.com/rustwasm/wasm-bindgen) and web-sys (MIT or Apache-2.0), [Tauri](https://github.com/tauri-apps/tauri) (MIT or Apache-2.0), [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) (MIT), [regex](https://github.com/rust-lang/regex) (MIT or Apache-2.0), [serde](https://github.com/serde-rs/serde) (MIT or Apache-2.0), [reqwest](https://github.com/seanmonstar/reqwest) with rustls (MIT or Apache-2.0), [tokio](https://github.com/tokio-rs/tokio) (MIT), [rusqlite](https://github.com/rusqlite/rusqlite) with SQLite (MIT; SQLite is public domain), [keyring](https://github.com/hwchen/keyring-rs) (MIT or Apache-2.0), [pdf-extract](https://github.com/jrmuizel/pdf-extract) (MIT), [zip](https://github.com/zip-rs/zip2) (MIT), [quick-xml](https://github.com/tafia/quick-xml) (MIT), [uuid](https://github.com/uuid-rs/uuid) and [url](https://github.com/servo/rust-url) (MIT or Apache-2.0). The screen is built with [Trunk](https://github.com/trunk-rs/trunk).
