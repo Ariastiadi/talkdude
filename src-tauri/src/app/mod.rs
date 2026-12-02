@@ -7,6 +7,7 @@ pub mod learn;
 pub mod migrate;
 pub mod secrets;
 pub mod store;
+pub mod stt;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -177,6 +178,10 @@ pub struct Settings {
     pub speech_rate: f32,
     /// Data from talkdude 1.x has been moved over.
     pub imported_v1: bool,
+    /// Speech model: "tiny" | "base".
+    pub stt_model: String,
+    /// Speech language: "auto" (Indonesian or English) | "id" | "en" | "any".
+    pub stt_language: String,
 }
 
 impl Default for Settings {
@@ -191,6 +196,8 @@ impl Default for Settings {
             auto_read: false,
             speech_rate: 1.0,
             imported_v1: false,
+            stt_model: "tiny".into(),
+            stt_language: "auto".into(),
         }
     }
 }
@@ -204,6 +211,12 @@ pub fn load_settings(s: &Store) -> Settings {
         .unwrap_or_default();
     if st.theme.is_empty() {
         st.theme = "system".into();
+    }
+    if st.stt_model.is_empty() {
+        st.stt_model = "tiny".into();
+    }
+    if st.stt_language.is_empty() {
+        st.stt_language = "auto".into();
     }
     st
 }
