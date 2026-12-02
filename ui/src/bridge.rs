@@ -122,6 +122,43 @@ pub struct SttModelInfo {
     pub downloaded: bool,
 }
 
+#[derive(serde::Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOutput {
+    pub output: String,
+    pub error: Option<String>,
+}
+
+#[derive(serde::Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSummary {
+    pub conversations: usize,
+    pub notes: usize,
+    pub characters: usize,
+}
+
+pub async fn message_variant(message_id: &str, index: usize) -> Result<Message, String> {
+    call("td_message_variant", args! { "messageId": message_id, "index": index }).await
+}
+pub async fn run_code(language: &str, code: &str) -> Result<RunOutput, String> {
+    call("td_run_code", args! { "language": language, "code": code }).await
+}
+pub async fn export_chat(conversation_id: &str) -> Result<String, String> {
+    call("td_export_chat", args! { "conversationId": conversation_id }).await
+}
+pub async fn backup() -> Result<String, String> {
+    call("td_backup", args! {}).await
+}
+pub async fn restore(data: &str) -> Result<RestoreSummary, String> {
+    call("td_restore", args! { "data": data }).await
+}
+pub async fn character_import(name: &str, data_b64: &str, avatar: Option<String>) -> Result<Character, String> {
+    call("td_character_import", args! { "name": name, "data": data_b64, "avatar": avatar }).await
+}
+pub async fn character_export(id: &str) -> Result<String, String> {
+    call("td_character_export", args! { "id": id }).await
+}
+
 pub async fn stt_models() -> Result<Vec<SttModelInfo>, String> {
     call("td_stt_models", args! {}).await
 }

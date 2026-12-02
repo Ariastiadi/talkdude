@@ -35,3 +35,5 @@ pub fn chip() -> impl IntoView { icon("M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17
 pub fn download() -> impl IntoView { icon("M12 4v11M7 10l5 5 5-5M5 20h14") }
 pub fn mic() -> impl IntoView { icon("M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3") }
 pub fn wave() -> impl IntoView { icon("M3 12h2M7 8v8M11 5v14M15 8v8M19 10v4M21 12h0") }
+pub fn export() -> impl IntoView { icon("M12 3v12M7 8l5-5 5 5M5 14v6h14v-6") }
+pub fn upload() -> impl IntoView { icon("M12 21V9M7 14l5-5 5 5M5 4h14") }

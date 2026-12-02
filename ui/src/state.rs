@@ -70,6 +70,8 @@ pub struct Ctx {
     pub loaded: RwSignal<bool>,
     pub speaking: RwSignal<Option<String>>,
     pub editing: RwSignal<Option<String>>,
+    /// The answer being written again (hidden while the new version streams).
+    pub replacing: RwSignal<Option<String>>,
     pub stt: RwSignal<Vec<SttModelInfo>>,
     /// Dictation: 0 idle, 1 recording, 2 turning speech into text.
     pub dictation: RwSignal<u8>,
@@ -114,6 +116,7 @@ impl Ctx {
             loaded: RwSignal::new(false),
             speaking: RwSignal::new(None),
             editing: RwSignal::new(None),
+            replacing: RwSignal::new(None),
             stt: RwSignal::new(vec![]),
             dictation: RwSignal::new(0),
             voice_open: RwSignal::new(false),
@@ -431,6 +434,8 @@ impl Ctx {
                 created: 0,
                 files,
                 sources: vec![],
+                variants: vec![],
+                variant: 0,
             };
             match bridge::message_add(&user).await {
                 Ok(m) => self.messages.update(|ms| ms.push(m)),
@@ -455,11 +460,11 @@ impl Ctx {
                 }
             }
             self.bump(&cid);
-            self.answer(cid, model, run).await;
+            self.answer(cid, model, run, None).await;
         });
     }
 
-    /// Writes the last answer again.
+    /// Writes the last answer again. The old answer is kept as another version (‹ 1/2 ›).
     pub fn regenerate(self) {
         if self.busy() {
             return;
@@ -471,15 +476,29 @@ impl Ctx {
         let run = self.next_run();
         self.live.set(Some(Live { run, ..Default::default() }));
         spawn_local(async move {
-            if !last.id.starts_with("local-") {
-                if let Err(e) = bridge::messages_truncate(&cid, &last.id).await {
-                    self.live.set(None);
-                    self.notify(e);
-                    return;
-                }
+            if last.id.starts_with("local-") {
+                // Only on the screen (it failed before saving): just ask again.
+                self.messages.update(|ms| ms.retain(|m| m.id != last.id));
+                self.answer(cid, model, run, None).await;
+            } else {
+                self.replacing.set(Some(last.id.clone()));
+                self.answer(cid, model, run, Some(last.id)).await;
+                self.replacing.set(None);
             }
-            self.messages.update(|ms| ms.retain(|m| m.id != last.id));
-            self.answer(cid, model, run).await;
+        });
+    }
+
+    /// Shows another version of an answer.
+    pub fn show_variant(self, message_id: String, index: usize) {
+        spawn_local(async move {
+            match bridge::message_variant(&message_id, index).await {
+                Ok(m) => self.messages.update(|ms| {
+                    if let Some(x) = ms.iter_mut().find(|x| x.id == m.id) {
+                        *x = m;
+                    }
+                }),
+                Err(e) => self.notify(e),
+            }
         });
     }
 
@@ -506,7 +525,7 @@ impl Ctx {
                     ms.truncate(i + 1);
                 }
             });
-            self.answer(cid, model, run).await;
+            self.answer(cid, model, run, None).await;
         });
     }
 
@@ -537,11 +556,12 @@ impl Ctx {
         });
     }
 
-    async fn answer(self, cid: String, model: String, run: u64) {
+    async fn answer(self, cid: String, model: String, run: u64, replace: Option<String>) {
         let options = AnswerOptions {
             model,
             web: self.settings.with_untracked(|s| s.web),
             think: self.settings.with_untracked(|s| s.think),
+            replace: replace.clone(),
         };
         self.live.set(Some(Live { conversation_id: cid.clone(), run, ..Default::default() }));
         let live = self.live;
@@ -575,7 +595,10 @@ impl Ctx {
             Ok(Some(m)) => {
                 let auto = self.settings.with_untracked(|s| s.auto_read) && m.error.is_none() && !m.text.is_empty();
                 if still_here {
-                    self.messages.update(|ms| ms.push(m.clone()));
+                    self.messages.update(|ms| match ms.iter_mut().find(|x| x.id == m.id) {
+                        Some(x) => *x = m.clone(),
+                        None => ms.push(m.clone()),
+                    });
                     if auto {
                         crate::speech::speak(self, m.id.clone(), &m.text);
                     }
@@ -597,6 +620,8 @@ impl Ctx {
                             created: 0,
                             files: vec![],
                             sources: vec![],
+                            variants: vec![],
+                            variant: 0,
                         })
                     });
                 }

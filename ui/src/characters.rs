@@ -19,9 +19,30 @@ pub fn CharactersView() -> impl IntoView {
             <Show when=move || editing.get().is_none() fallback=move || view! { <Editor editing=editing /> }>
                 <div class="chars-head">
                     <p class="hint">"Chat with a character, or make your own. Every character works with any model."</p>
-                    <button class="btn-primary" on:click=move |_| editing.set(Some(Character { avatar: "🙂".into(), ..Default::default() }))>
-                        {icons::plus()}<span>"New character"</span>
-                    </button>
+                    <div class="form-actions">
+                        <label class="btn file-btn" title="Character Card V2/V3 (JSON or PNG), like SillyTavern or Chub">{icons::upload()}<span>"Import card"</span>
+                            <input type="file" accept=".json,.png,application/json,image/png" class="hidden-input" on:change=move |ev| {
+                                let input: web_sys::HtmlInputElement = event_target(&ev);
+                                let Some(f) = input.files().and_then(|l| l.get(0)) else { return };
+                                input.set_value("");
+                                spawn_local(async move {
+                                    let name = f.name();
+                                    let avatar = if name.to_ascii_lowercase().ends_with(".png") { crate::files::avatar_from(&f).await } else { None };
+                                    let r = match crate::files::read_base64(&f).await {
+                                        Ok(b) => bridge::character_import(&name, &b, avatar).await,
+                                        Err(e) => Err(e),
+                                    };
+                                    match r {
+                                        Ok(ch) => { c.reload_characters(); c.notify(format!("{} was added.", ch.name)); }
+                                        Err(e) => c.notify(e),
+                                    }
+                                });
+                            } />
+                        </label>
+                        <button class="btn-primary" on:click=move |_| editing.set(Some(Character { avatar: "🙂".into(), ..Default::default() }))>
+                            {icons::plus()}<span>"New character"</span>
+                        </button>
+                    </div>
                 </div>
                 <div class="char-grid">
                     <For each=move || c.characters.get() key=|ch| (ch.id.clone(), ch.updated) let(ch)>
@@ -103,6 +124,20 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
                 <button class="btn-primary" on:click=move |_| save(true)>"Save & chat"</button>
                 <button class="btn" on:click=move |_| save(false)>"Save"</button>
                 <button class="btn" on:click=move |_| editing.set(None)>"Back"</button>
+                {(!d0.id.is_empty()).then(|| {
+                    let id = d0.id.clone();
+                    view! {
+                        <button class="btn" on:click=move |_| {
+                            let id = id.clone();
+                            spawn_local(async move {
+                                match bridge::character_export(&id).await {
+                                    Ok(p) => c.notify(format!("Saved to {p}")),
+                                    Err(e) => c.notify(e),
+                                }
+                            });
+                        }>{icons::export()}<span>"Export card"</span></button>
+                    }
+                })}
                 {(!d0.id.is_empty() && (!d0.built_in || d0.customized)).then(|| view! {
                     <button class="btn danger" on:click=move |_| remove()>
                         {if d0.built_in { "Reset to original" } else { "Delete" }}

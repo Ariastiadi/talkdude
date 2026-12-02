@@ -50,6 +50,30 @@ async fn picture(file: &web_sys::File) -> Result<(String, Image), String> {
     Ok((file.name(), Image { mime: "image/jpeg".into(), data }))
 }
 
+/// A small square avatar (data URL) from a picture.
+pub async fn avatar_from(file: &web_sys::File) -> Option<String> {
+    let w = web_sys::window()?;
+    let bmp = JsFuture::from(w.create_image_bitmap_with_blob(file).ok()?).await.ok()?.dyn_into::<web_sys::ImageBitmap>().ok()?;
+    let (bw, bh) = (bmp.width() as f64, bmp.height() as f64);
+    let side = bw.min(bh);
+    let canvas = w.document()?.create_element("canvas").ok()?.dyn_into::<web_sys::HtmlCanvasElement>().ok()?;
+    canvas.set_width(256);
+    canvas.set_height(256);
+    let ctx = canvas.get_context("2d").ok()??.dyn_into::<web_sys::CanvasRenderingContext2d>().ok()?;
+    ctx.draw_image_with_image_bitmap_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(&bmp, (bw - side) / 2.0, (bh - side) / 2.0, side, side, 0.0, 0.0, 256.0, 256.0).ok()?;
+    bmp.close();
+    canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &wasm_bindgen::JsValue::from_f64(0.85)).ok()
+}
+
+pub async fn read_text(file: &web_sys::File) -> Result<String, String> {
+    let t = JsFuture::from(file.text()).await.map_err(|_| "The file couldn't be read.")?;
+    t.as_string().ok_or_else(|| "The file couldn't be read.".to_string())
+}
+
+pub async fn read_base64(file: &web_sys::File) -> Result<String, String> {
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes_of(file).await?))
+}
+
 async fn bytes_of(file: &web_sys::File) -> Result<Vec<u8>, String> {
     let buf = JsFuture::from(file.array_buffer()).await.map_err(|_| "The file couldn't be read.")?;
     Ok(js_sys::Uint8Array::new(&buf).to_vec())

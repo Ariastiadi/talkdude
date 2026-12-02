@@ -590,6 +590,39 @@ fn Data() -> impl IntoView {
         <div class="form">
             <p class="hint">"Everything stays on this device: chats in the app's database, keys in the system's key store."</p>
             <div class="form-actions">
+                <button class="btn-primary" on:click=move |_| {
+                    spawn_local(async move {
+                        match bridge::backup().await {
+                            Ok(p) => c.notify(format!("Backup saved to {p}")),
+                            Err(e) => c.notify(e),
+                        }
+                    });
+                }>{icons::export()}<span>"Back up everything"</span></button>
+                <label class="btn file-btn">{icons::upload()}<span>"Restore a backup"</span>
+                    <input type="file" accept=".json,application/json" class="hidden-input" on:change=move |ev| {
+                        let input: web_sys::HtmlInputElement = event_target(&ev);
+                        let Some(f) = input.files().and_then(|l| l.get(0)) else { return };
+                        input.set_value("");
+                        spawn_local(async move {
+                            let r = match crate::files::read_text(&f).await {
+                                Ok(t) => bridge::restore(&t).await,
+                                Err(e) => Err(e),
+                            };
+                            match r {
+                                Ok(sm) => {
+                                    c.notify(format!("Restored {} chats, {} memories, {} characters.", sm.conversations, sm.notes, sm.characters));
+                                    c.reload_conversations();
+                                    c.reload_characters();
+                                    c.reload_providers();
+                                }
+                                Err(e) => c.notify(e),
+                            }
+                        });
+                    } />
+                </label>
+            </div>
+            <p class="hint">"A backup has your chats, memory, characters and settings, but never your API keys. Restoring keeps chats that are newer on this device. Backups from talkdude 1 work too."</p>
+            <div class="form-actions">
                 <button class="btn" on:click=move |_| {
                     c.settings.update(|s| s.imported_v1 = false);
                     spawn_local(async move {

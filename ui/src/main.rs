@@ -266,8 +266,64 @@ fn Header() -> impl IntoView {
             <Show when=move || !c.characters_open.get() fallback=|| view! { <div class="topbar-title">"Characters"</div> }>
                 {move || title().map(|(a, n)| view! { <div class="topbar-title char-title"><span class="conv-avatar">{avatar_text(&a)}</span>{n}</div> })}
                 <ModelPicker />
+                <Show when=move || c.current.get().is_some()>
+                    <button class="icon-btn export-btn" title="Save this chat as a file" aria-label="Export chat" on:click=move |_| {
+                        let Some(id) = c.current.get_untracked() else { return };
+                        spawn_local(async move {
+                            match bridge::export_chat(&id).await {
+                                Ok(p) => c.notify(format!("Saved to {p}")),
+                                Err(e) => c.notify(e),
+                            }
+                        });
+                    }>{icons::export()}</button>
+                </Show>
             </Show>
         </header>
+    }
+}
+
+/// Copy or Run on a code block in an answer.
+fn code_action(c: Ctx, btn: web_sys::Element) {
+    let act = btn.get_attribute("data-act").unwrap_or_default();
+    let Ok(Some(block)) = btn.closest(".code") else { return };
+    let code = block.query_selector("pre code").ok().flatten().and_then(|e| e.text_content()).unwrap_or_default();
+    let lang = block.get_attribute("data-lang").unwrap_or_default();
+    match act.as_str() {
+        "copy" => copy_text(code, c),
+        "run" => {
+            let out = block.query_selector(".code-out").ok().flatten();
+            if let Some(o) = &out {
+                o.set_text_content(Some("Running…"));
+                let _ = o.remove_attribute("hidden");
+                let _ = o.class_list().remove_1("bad");
+            }
+            spawn_local(async move {
+                let r = bridge::run_code(&lang, &code).await;
+                if let Some(o) = out {
+                    match r {
+                        Ok(r) => {
+                            let mut text = r.output.clone();
+                            if let Some(e) = &r.error {
+                                if !text.is_empty() {
+                                    text.push('\n');
+                                }
+                                text.push_str(e);
+                                let _ = o.class_list().add_1("bad");
+                            }
+                            if text.is_empty() {
+                                text = "(no output)".into();
+                            }
+                            o.set_text_content(Some(&text));
+                        }
+                        Err(e) => {
+                            o.set_text_content(Some(&e));
+                            let _ = o.class_list().add_1("bad");
+                        }
+                    }
+                }
+            });
+        }
+        _ => {}
     }
 }
 
@@ -357,6 +413,19 @@ fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
                             title="Read aloud" aria-label="Read aloud" on:click=move |_| speech::speak(c, id.clone(), &t2)>{icons::speaker()}</button>
                     }
                 })}
+                {(!is_user && m.variants.len() > 1).then(|| {
+                    let (id_a, id_b) = (m.id.clone(), m.id.clone());
+                    let (cur, total) = (m.variant, m.variants.len());
+                    view! {
+                        <span class="variants">
+                            <button class="icon-btn small" aria-label="Previous version" disabled={move || cur == 0 || c.busy()}
+                                on:click=move |_| c.show_variant(id_a.clone(), cur.saturating_sub(1))>"‹"</button>
+                            <span class="variant-count">{format!("{}/{}", cur + 1, total)}</span>
+                            <button class="icon-btn small" aria-label="Next version" disabled={move || cur + 1 >= total || c.busy()}
+                                on:click=move |_| c.show_variant(id_b.clone(), cur + 1)>"›"</button>
+                        </span>
+                    }
+                })}
                 {(!is_user && last).then(|| view! {
                     <button class="icon-btn small regen-btn" title="Write again" aria-label="Write again"
                         disabled=move || c.busy() on:click=move |_| c.regenerate()>{icons::redo()}</button>
@@ -391,9 +460,13 @@ fn Chat() -> impl IntoView {
         }
     });
 
-    // Links in answers open in the browser, never inside the app.
+    // Links in answers open in the browser, never inside the app; code blocks have Copy and Run.
     let on_click = move |ev: leptos::ev::MouseEvent| {
         let Some(t) = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
+        if let Ok(Some(btn)) = t.closest("[data-act]") {
+            code_action(c, btn);
+            return;
+        }
         let Ok(Some(a)) = t.closest("a[href]") else { return };
         ev.prevent_default();
         let href = a.get_attribute("href").unwrap_or_default();
@@ -436,7 +509,8 @@ fn Chat() -> impl IntoView {
                     <Welcome />
                 </Show>
                 {move || {
-                    let ms = c.messages.get();
+                    let hidden = c.replacing.get();
+                    let ms: Vec<Message> = c.messages.get().into_iter().filter(|m| Some(&m.id) != hidden.as_ref()).collect();
                     let n = ms.len();
                     let last_user = ms.iter().rposition(|m| m.role == Role::User);
                     ms.into_iter().enumerate().map(|(i, m)| {
