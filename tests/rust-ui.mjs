@@ -23,6 +23,9 @@ const mock = () => {
     device: [
       { key: "qwen2.5-0.5b", name: "Qwen 2.5 0.5B", url: "https://hf.example/q.gguf", size: 1000, ctx: 4096, visionUrl: null, visionSize: 0, thinks: false, note: "Small", file: "q.gguf", visionFile: null, downloaded: false, visionDownloaded: false },
       { key: "qwen3.5-0.8b", name: "Qwen 3.5 0.8B", url: "https://hf.example/q35.gguf", size: 2000, ctx: 8192, visionUrl: "https://hf.example/mm.gguf", visionSize: 500, thinks: true, note: "Sees", file: "q35.gguf", visionFile: "mm.gguf", downloaded: false, visionDownloaded: false },
+    ], stt: [
+      { key: "tiny", name: "Whisper tiny", url: "https://hf.example/t.gguf", file: "whisper-tiny-q80.gguf", size: 300, note: "Small", downloaded: false },
+      { key: "base", name: "Whisper base", url: "https://hf.example/b.safetensors", file: "whisper-base.safetensors", size: 900, note: "Better", downloaded: false },
     ] };
   window.__db = db;
   let n = 0;
@@ -91,7 +94,13 @@ const mock = () => {
       case "td_character_save": { const c = { ...a.character }; if (!c.id) c.id = id(); c.builtIn = c.id.startsWith("builtin-"); c.customized = c.builtIn; c.updated = Date.now(); db.chars = db.chars.filter((x) => x.id !== c.id); db.chars.push(c); return c; }
       case "td_character_delete": db.chars = db.chars.filter((x) => x.id !== a.id); return null;
       case "td_device_models": return db.device;
+      case "td_stt_models": return db.stt;
+      case "td_transcribe": { db.transcribed = (db.transcribed || 0) + 1; db.lastAudio = { len: a.audio.length, model: a.model, language: a.language }; await sleep(100); return "halo dari suara"; }
+      case "td_transcribe_stop": return null;
+      case "td_stt_unload": return null;
       case "llm_download": {
+        const sm = db.stt.find((d) => d.file === a.file);
+        if (sm) { for (let k = 1; k <= 3; k++) { await sleep(50); a.onProgress.onmessage(sm.size * k / 3); } sm.downloaded = true; return null; }
         const m = db.device.find((d) => d.file === a.file || d.visionFile === a.file);
         const size = m.file === a.file ? m.size : m.visionSize;
         for (let k = 1; k <= 4; k++) { await sleep(60); a.onProgress.onmessage(size * k / 4); }
@@ -149,7 +158,7 @@ const mock = () => {
   window.__TAURI__ = { core: { invoke, Channel } };
 };
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"] });
 let failures = 0;
 const check = (name, ok, extra = "") => { console.log(`${ok ? "ok  " : "FAIL"} ${name}${extra ? " — " + extra : ""}`); if (!ok) failures++; };
 
@@ -352,6 +361,39 @@ async function run(viewport) {
   await page.waitForSelector(".msg.user >> text=briefly");
   await page.waitForSelector(".send-btn:not(.stop)");
   check("edit resends", (await page.$$(".msg.model:not(.live)")).length === 1);
+
+
+  // Voice: download a speech model, dictate, then a short voice chat.
+  await page.click(".btn-new");
+  await page.click(".mic-btn");
+  await page.waitForSelector(".tab.active >> text=Voice");
+  check("mic asks for a speech model first", true);
+  await page.click(".dev-row >> nth=0 >> text=Download");
+  await page.waitForSelector(".dev-row >> nth=0 >> text=In use");
+  check("speech model downloaded and chosen", await page.evaluate(() => __db.settings.sttModel === "tiny"));
+  await page.selectOption(".plain-select", "id");
+  await page.waitForFunction(() => __db.settings.sttLanguage === "id");
+  await page.click(".dialog-head .icon-btn");
+  await page.click(".mic-btn");
+  await page.waitForSelector(".mic-btn.rec");
+  await page.waitForTimeout(1500);
+  await page.click(".mic-btn");
+  await page.waitForFunction(() => document.querySelector(".composer textarea").value.includes("halo dari suara"));
+  const audio = await page.evaluate(() => __db.lastAudio);
+  check("dictation writes into the box", audio.model === "tiny" && audio.language === "id" && audio.len > 20000, JSON.stringify(audio));
+  await page.fill(".composer textarea", "");
+  await page.click(".wave-btn");
+  await page.waitForSelector(".voice-chat .voice-label >> text=Listening");
+  check("voice chat listens", true);
+  await page.waitForTimeout(1200);
+  await page.click(".voice-orb");
+  await page.waitForFunction(() => __db.msgs.some((m) => m.role === "user" && m.text === "halo dari suara"));
+  check("voice chat sends what was said", true);
+  await page.waitForFunction(() => /Speaking|Listening/.test(document.querySelector(".voice-label")?.textContent ?? ""), null, { timeout: 15000 });
+  check("voice chat answers and listens again", true);
+  await page.click(".voice-close");
+  await page.waitForSelector(".voice-chat", { state: "detached" });
+  check("voice chat closes", true);
 
   // Characters: start a chat, greeting first, avatar in header.
   await page.click(".side-link >> text=Characters");
