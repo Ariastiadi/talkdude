@@ -17,7 +17,9 @@
 
 > **New in 2.0: rebuilt in Rust, safer.** The whole app (screen and engine) is now written in Rust. Your API keys are kept in the system's key store (Windows Credential Manager, macOS Keychain, Android's private app storage) and never reach the screen; all requests to AI providers go through the app's Rust core; answers are shown with strict safety rules, so text from an AI or a web page can't run code. Your chats, providers, keys, memory and characters from talkdude 1 are moved over automatically on the first start.
 >
-> Not in 2.0 yet (coming back in 2.x): speaking to the AI with the microphone and hands-free voice chat, swipes between replies, the Run button for code, chat export/backup and Character Card import. If you need those today, keep using 1.6.1.
+> Voice comes along too: speak instead of typing, hands-free voice chat and answers read aloud. Speech recognition is now Whisper running in Rust on your device.
+>
+> Not in 2.0 yet (coming back in 2.x): swipes between replies, the Run button for code, chat export/backup and Character Card import. If you need those today, keep using 1.6.1.
 
 <p align="center">
   <img src="docs/screenshots/welcome.png" width="200" alt="Choose how talkdude thinks" />
@@ -43,7 +45,7 @@ Your chats are stored only on your device. talkdude has no server of its own.
 - **Many providers in one model picker.** Gemini and Gemma, Claude, OpenAI, Groq, OpenRouter (free models), DeepSeek, Mistral, Ollama, or any OpenAI-compatible server.
 - **Memory, like ChatGPT, Gemini and Claude.** talkdude learns what you tell it about yourself and you can say it out loud: *“save to memory: I live in Bandung”*, *“ingat ya, aku suka kopi”*, *“forget that”*. The relevant notes go to the AI in every chat. See, search, edit or delete everything in Settings → Memory.
 - **Files, links and web search for every AI.** Attach pictures, PDF, Word (.docx), text and code files; they are read on your device. Links in your message are opened, and the **Web** switch searches DuckDuckGo (with DuckDuckGo Lite and Wikipedia as backups). Answers list their sources.
-- **Read aloud.** Tap the speaker under an answer, or turn on *Read every answer aloud*, with your device's own voices.
+- **Voice for every AI.** Tap the mic to speak instead of typing, or the wave button for a hands-free **voice chat**: talkdude listens, sends what you said, reads the answer and listens again. Speech is turned into text on your device by OpenAI's Whisper running in Rust ([candle](https://github.com/huggingface/candle)); Indonesian and English are detected automatically. Pick Whisper tiny (42 MB) or base (290 MB, better Indonesian) in Settings → Voice. Answers can be read aloud with your device's own voices.
 - **Characters.** Chat with built-in characters (Sora, Captain Reyes, Arfa, Detective Lin…) or make your own. Built-ins can be edited and reset.
 - **Your style.** Tell talkdude your name and how it should answer (Settings → You & style).
 - **Chats.** Search, pin, rename and delete chats; edit your last message or have the answer written again.
@@ -57,6 +59,7 @@ Your chats are stored only on your device. talkdude has no server of its own.
 - The screen runs with a strict Content Security Policy and only talks to the app itself; answers are rendered with raw HTML switched off and only http(s) links allowed. Servers on the internet must use https:// (http:// only for this device or your home network, e.g. Ollama).
 - On-device models run entirely on your device. After the one-time download from Hugging Face, nothing you type leaves the device.
 - When you use a cloud provider, your messages go straight from the app to that provider with your own key, under that provider's privacy policy.
+- Voice input never leaves your device: Whisper turns it into text on the device and only the text goes to the AI you chose. The microphone is on only while the mic button or voice chat is active.
 - Web search is off until you switch it on. When on, the words you search for are sent to DuckDuckGo (or Wikipedia).
 - No ads, no trackers, no analytics. The code is open for anyone to check.
 
