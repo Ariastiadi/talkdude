@@ -80,6 +80,9 @@ pub fn import_card(file_name: &str, bytes: &[u8], avatar: Option<String>) -> Res
         greeting: s(d, "first_mes"),
         example_dialogue: example,
         tags: d["tags"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).take(8).collect()).unwrap_or_default(),
+        traits: td["traits"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).take(6).collect()).unwrap_or_default(),
+        relation: td["relation"].as_str().unwrap_or("").to_string(),
+        style: td["style"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).take(8).collect()).unwrap_or_default(),
         built_in: false,
         customized: false,
         updated: 0,
@@ -88,12 +91,17 @@ pub fn import_card(file_name: &str, bytes: &[u8], avatar: Option<String>) -> Res
 
 /// A Character Card V2 JSON for a character.
 pub fn export_card(c: &Character) -> String {
+    let description = [crate::characters::quick_profile(c, "{{user}}"), c.personality.clone()]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
     let card = json!({
         "spec": "chara_card_v2",
         "spec_version": "2.0",
         "data": {
             "name": c.name,
-            "description": c.personality,
+            "description": description,
             "personality": "",
             "scenario": c.scenario,
             "first_mes": c.greeting,
@@ -105,7 +113,7 @@ pub fn export_card(c: &Character) -> String {
             "tags": c.tags,
             "creator": "talkdude",
             "character_version": "1",
-            "extensions": { "talkdude": { "avatar": c.avatar, "tagline": c.tagline } }
+            "extensions": { "talkdude": { "avatar": c.avatar, "tagline": c.tagline, "traits": c.traits, "relation": c.relation, "style": c.style } }
         }
     });
     serde_json::to_string_pretty(&card).unwrap_or_default()

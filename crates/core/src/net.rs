@@ -1,4 +1,5 @@
-//! Streaming a chat answer over HTTP (native only; the backend uses this).
+//! Streaming a chat answer over HTTP. Used by the app backend: natively in the
+//! Tauri app, and in a worker in the browser (Edge) version.
 
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use crate::protocol::{
     build_request, friendly_http_error, has_images, is_image_rejection, without_images, Decoder, HttpRequest,
     SseParser, IMAGE_SKIPPED,
 };
-use crate::types::{ProviderKind, StreamEvent, Turn};
+use crate::types::{GenOptions, ProviderKind, StreamEvent, Turn};
 
 /// Everything needed to reach one provider. Built by the backend; the key never leaves it.
 pub struct Endpoint<'a> {
@@ -23,17 +24,55 @@ pub struct Endpoint<'a> {
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .user_agent(concat!("talkdude/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .expect("http client")
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .user_agent(concat!("talkdude/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("http client")
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        reqwest::Client::new()
+    }
+}
+
+/// Waits `d`.
+pub async fn sleep(d: Duration) {
+    #[cfg(not(target_arch = "wasm32"))]
+    tokio::time::sleep(d).await;
+    #[cfg(target_arch = "wasm32")]
+    gloo_timers::future::sleep(d).await;
+}
+
+/// Runs `f`, giving up after `d` (Err).
+pub async fn timeout<T>(d: Duration, f: impl std::future::Future<Output = T>) -> Result<T, ()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        tokio::time::timeout(d, f).await.map_err(|_| ())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use futures_util::future::{select, Either};
+        let f = std::pin::pin!(f);
+        let t = std::pin::pin!(sleep(d));
+        match select(f, t).await {
+            Either::Left((v, _)) => Ok(v),
+            Either::Right(_) => Err(()),
+        }
+    }
 }
 
 fn apply(client: &reqwest::Client, r: &HttpRequest, post: bool) -> reqwest::RequestBuilder {
     let mut b = if post { client.post(&r.url).body(r.body.clone()) } else { client.get(&r.url) };
     for (k, v) in &r.headers {
         b = b.header(k, v);
+    }
+    // Anthropic asks browser apps to say so; the key still never reaches the screen.
+    #[cfg(target_arch = "wasm32")]
+    if r.headers.iter().any(|(k, _)| k == "anthropic-version") {
+        b = b.header("anthropic-dangerous-direct-browser-access", "true");
     }
     b
 }
@@ -55,8 +94,25 @@ fn take_utf8(buf: &mut Vec<u8>) -> String {
     s
 }
 
+/// How a request ended (for switching models when one hits its limit).
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct Outcome {
+    /// The HTTP status when the provider refused the request.
+    pub refused: Option<u16>,
+    /// Some answer text arrived.
+    pub got_text: bool,
+}
+
+impl Outcome {
+    /// The model is out of quota or overloaded: another model may work.
+    pub fn hit_limit(&self) -> bool {
+        !self.got_text && matches!(self.refused, Some(429) | Some(503) | Some(529))
+    }
+}
+
 /// Streams one answer. Always ends with exactly one `StreamEvent::Done`.
 /// Setting `cancel` to true stops quietly (no error).
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_chat(
     client: &reqwest::Client,
     ep: &Endpoint<'_>,
@@ -64,16 +120,18 @@ pub async fn stream_chat(
     system: &str,
     turns: &[Turn],
     max_tokens: Option<u32>,
+    opts: &GenOptions,
     mut cancel: watch::Receiver<bool>,
     mut emit: impl FnMut(StreamEvent),
-) {
+) -> Outcome {
+    let mut outcome = Outcome::default();
     let mut turns: Vec<Turn> = turns.to_vec();
     let mut retried_without_images = false;
     loop {
         if *cancel.borrow() {
             break;
         }
-        let req = build_request(ep.kind, ep.base_url, ep.api_key, model, system, &turns, max_tokens);
+        let req = build_request(ep.kind, ep.base_url, ep.api_key, model, system, &turns, max_tokens, opts);
         let sent = tokio::select! {
             r = apply(client, &req, true).send() => Some(r),
             _ = cancel.wait_for(|c| *c) => None,
@@ -98,6 +156,7 @@ pub async fn stream_chat(
                 retried_without_images = true;
                 continue;
             }
+            outcome.refused = Some(status);
             emit(StreamEvent::Error(friendly_http_error(status, &body, ep.name)));
             break;
         }
@@ -120,7 +179,7 @@ pub async fn stream_chat(
         }
         loop {
             let next = tokio::select! {
-                n = tokio::time::timeout(IDLE_TIMEOUT, bytes.next()) => n,
+                n = timeout(IDLE_TIMEOUT, bytes.next()) => n,
                 _ = cancel.wait_for(|c| *c) => { cancelled = true; break; }
             };
             match next {
@@ -143,6 +202,7 @@ pub async fn stream_chat(
                 }
             }
         }
+        outcome.got_text = decoder.got_text();
         if !cancelled {
             if !pending.is_empty() {
                 let rest = String::from_utf8_lossy(&pending).into_owned();
@@ -151,6 +211,7 @@ pub async fn stream_chat(
             }
             let payloads = parser.finish();
             handle(payloads, &mut decoder, &mut errored, &mut emit);
+            outcome.got_text = decoder.got_text();
             if !errored && !decoder.got_text() {
                 emit(StreamEvent::Error(format!(
                     "{} sent back an empty answer. Try again or pick another model.",
@@ -161,6 +222,7 @@ pub async fn stream_chat(
         break;
     }
     emit(StreamEvent::Done);
+    outcome
 }
 
 /// Lists models (also proves the key and URL work).
@@ -181,15 +243,18 @@ pub async fn list_models(client: &reqwest::Client, ep: &Endpoint<'_>, free_only:
 
 /// Downloads a page as text (at most 1.5 MB, 9 seconds).
 pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<(String, String), String> {
-    let resp = client
+    timeout(Duration::from_secs(9), get_text_inner(client, url)).await.map_err(|_| "timed out".to_string())?
+}
+
+async fn get_text_inner(client: &reqwest::Client, url: &str) -> Result<(String, String), String> {
+    let b = client
         .get(url)
-        .header("User-Agent", crate::web::USER_AGENT)
         .header("Accept", "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5")
-        .header("Accept-Language", "en,id;q=0.8")
-        .timeout(Duration::from_secs(9))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+        .header("Accept-Language", "en,id;q=0.8");
+    // Browsers set their own User-Agent.
+    #[cfg(not(target_arch = "wasm32"))]
+    let b = b.header("User-Agent", crate::web::USER_AGENT);
+    let resp = b.send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
@@ -303,7 +368,7 @@ mod tests {
     async fn run(base: &str, turns: Vec<Turn>) -> Vec<StreamEvent> {
         let (_tx, rx) = watch::channel(false);
         let mut evs = Vec::new();
-        stream_chat(&client(), &ep(base), "m", "sys", &turns, None, rx, |e| evs.push(e)).await;
+        stream_chat(&client(), &ep(base), "m", "sys", &turns, None, &GenOptions::default(), rx, |e| evs.push(e)).await;
         evs
     }
 
@@ -406,7 +471,7 @@ mod tests {
         let base = format!("http://{addr}/v1");
         let task = tokio::spawn(async move {
             let mut evs = Vec::new();
-            stream_chat(&client(), &ep(&base), "m", "", &hello(), None, rx, |e| evs.push(e)).await;
+            stream_chat(&client(), &ep(&base), "m", "", &hello(), None, &GenOptions::default(), rx, |e| evs.push(e)).await;
             evs
         });
         tokio::time::sleep(Duration::from_millis(300)).await;

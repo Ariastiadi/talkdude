@@ -3,6 +3,7 @@
 pub mod cards;
 pub mod characters;
 pub mod device;
+pub mod highlight;
 pub mod markdown;
 pub mod memory;
 pub mod web;

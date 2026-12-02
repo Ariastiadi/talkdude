@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use crate::types::{Image, ProviderKind, Role, StreamEvent, Turn, Usage};
+use crate::types::{GenOptions, Image, ProviderKind, Role, StreamEvent, Turn, Usage};
 
 /// An HTTP request ready to send.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,9 +39,57 @@ fn is_image(img: &Image) -> bool {
 }
 
 /// Gemini/Gemma models that stream their thinking when asked.
-fn gemini_thinks(model: &str) -> bool {
+pub fn gemini_thinks(model: &str) -> bool {
     model.starts_with("gemini-2.5") || model.starts_with("gemini-3") || model.starts_with("gemma-4")
 }
+
+/// Thinking set by level (Gemini 3, Gemma 4) rather than a token budget.
+pub fn gemini_levels(model: &str) -> &'static [&'static str] {
+    if model.starts_with("gemma-4") {
+        &["high"]
+    } else if model.starts_with("gemini-3") {
+        &["low", "medium", "high"]
+    } else {
+        &[]
+    }
+}
+
+/// Gemini models that can run code (not image models).
+pub fn gemini_runs_code(model: &str) -> bool {
+    (model.starts_with("gemini-") || model.starts_with("gemma-4")) && !model.contains("image") && !model.contains("tts")
+}
+
+/// Gemini models that can search Google themselves.
+pub fn gemini_searches(model: &str) -> bool {
+    model.starts_with("gemini-") && !model.contains("image") && !model.contains("tts")
+}
+
+fn gemini_thinking(model: &str, opts: &GenOptions) -> Option<Value> {
+    if !gemini_thinks(model) {
+        return None;
+    }
+    let levels = gemini_levels(model);
+    if !levels.is_empty() {
+        if !opts.think {
+            return Some(json!({ "thinkingLevel": "minimal" }));
+        }
+        let level = if levels.contains(&opts.thinking_level.as_str()) { opts.thinking_level.as_str() } else { levels[levels.len() - 1] };
+        return Some(json!({ "includeThoughts": true, "thinkingLevel": level }));
+    }
+    // Gemini 2.5: Flash can switch thinking off; Pro always thinks.
+    if !opts.think && model.contains("flash") {
+        return Some(json!({ "thinkingBudget": 0 }));
+    }
+    Some(json!({ "includeThoughts": true }))
+}
+
+const SAFETY_CATEGORIES: &[&str] = &[
+    "HARM_CATEGORY_HARASSMENT",
+    "HARM_CATEGORY_HATE_SPEECH",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+    "HARM_CATEGORY_DANGEROUS_CONTENT",
+    "HARM_CATEGORY_CIVIC_INTEGRITY",
+];
 
 pub fn build_request(
     kind: ProviderKind,
@@ -51,6 +99,7 @@ pub fn build_request(
     system: &str,
     turns: &[Turn],
     max_tokens: Option<u32>,
+    opts: &GenOptions,
 ) -> HttpRequest {
     let base = trim_base(base_url);
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
@@ -79,10 +128,24 @@ pub fn build_request(
             if let Some(m) = max_tokens {
                 gen.insert("maxOutputTokens".into(), json!(m));
             }
-            if gemini_thinks(model) {
-                gen.insert("thinkingConfig".into(), json!({ "includeThoughts": true }));
+            if let Some(t) = gemini_thinking(model, opts) {
+                gen.insert("thinkingConfig".into(), t);
             }
             let mut body = json!({ "contents": contents, "generationConfig": gen });
+            let mut tools = Vec::new();
+            if opts.web_search && gemini_searches(model) {
+                tools.push(json!({ "googleSearch": {} }));
+            }
+            if opts.code_execution && gemini_runs_code(model) {
+                tools.push(json!({ "codeExecution": {} }));
+            }
+            if !tools.is_empty() {
+                body["tools"] = Value::Array(tools);
+            }
+            if opts.safety_off {
+                body["safetySettings"] =
+                    Value::Array(SAFETY_CATEGORIES.iter().map(|c| json!({ "category": c, "threshold": "BLOCK_NONE" })).collect());
+            }
             if !system.is_empty() {
                 body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
             }
@@ -278,6 +341,27 @@ impl Decoder {
                 if let Some(cand) = j["candidates"].get(0) {
                     if let Some(parts) = cand["content"]["parts"].as_array() {
                         for p in parts {
+                            if let Some(code) = p["executableCode"]["code"].as_str() {
+                                let lang = p["executableCode"]["language"].as_str().unwrap_or("python").to_ascii_lowercase();
+                                self.got_text = true;
+                                out.push(StreamEvent::Text(format!("\n\n```{lang}\n{}\n```\n", code.trim_end())));
+                                continue;
+                            }
+                            if let Some(r) = p.get("codeExecutionResult").filter(|r| r.is_object()) {
+                                let output = r["output"].as_str().unwrap_or("").trim_end();
+                                let label = if r["outcome"].as_str().map(|o| o.contains("OK")).unwrap_or(true) { "output" } else { "error" };
+                                self.got_text = true;
+                                out.push(StreamEvent::Text(format!("\n```{label}\n{output}\n```\n\n")));
+                                continue;
+                            }
+                            if let Some(data) = p["inlineData"]["data"].as_str() {
+                                let mime = p["inlineData"]["mimeType"].as_str().unwrap_or("image/png");
+                                if mime.starts_with("image/") {
+                                    self.got_text = true;
+                                    out.push(StreamEvent::Image(crate::types::Image { mime: mime.to_string(), data: data.to_string() }));
+                                }
+                                continue;
+                            }
                             if let Some(t) = p["text"].as_str() {
                                 if t.is_empty() {
                                     continue;
@@ -289,6 +373,19 @@ impl Decoder {
                                     out.push(StreamEvent::Text(t.to_string()));
                                 }
                             }
+                        }
+                    }
+                    if let Some(chunks) = cand["groundingMetadata"]["groundingChunks"].as_array() {
+                        let sources: Vec<crate::web::Source> = chunks
+                            .iter()
+                            .filter_map(|c| {
+                                let url = c["web"]["uri"].as_str()?;
+                                let title = c["web"]["title"].as_str().unwrap_or(url);
+                                Some(crate::web::Source { url: url.to_string(), title: title.to_string() })
+                            })
+                            .collect();
+                        if !sources.is_empty() {
+                            out.push(StreamEvent::Sources(sources));
                         }
                     }
                     if let Some(fr) = cand["finishReason"].as_str() {
@@ -516,7 +613,7 @@ mod tests {
 
     #[test]
     fn openai_request() {
-        let r = build_request(ProviderKind::Openai, "https://openrouter.ai/api/v1/", "k1", "o4-mini", "Be nice", &turns(), Some(100));
+        let r = build_request(ProviderKind::Openai, "https://openrouter.ai/api/v1/", "k1", "o4-mini", "Be nice", &turns(), Some(100), &GenOptions::default());
         assert_eq!(r.url, "https://openrouter.ai/api/v1/chat/completions");
         assert!(r.headers.contains(&("Authorization".into(), "Bearer k1".into())));
         assert!(r.headers.iter().any(|(k, _)| k == "X-Title"));
@@ -530,7 +627,7 @@ mod tests {
 
     #[test]
     fn ollama_without_key_has_no_auth_header() {
-        let r = build_request(ProviderKind::Openai, "http://localhost:11434/v1", "", "llama3.2", "", &turns(), None);
+        let r = build_request(ProviderKind::Openai, "http://localhost:11434/v1", "", "llama3.2", "", &turns(), None, &GenOptions::default());
         assert!(!r.headers.iter().any(|(k, _)| k == "Authorization"));
         let b: Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(b["messages"][0]["role"], "assistant");
@@ -540,7 +637,7 @@ mod tests {
     fn anthropic_request_alternates_and_starts_with_user() {
         let mut t = turns();
         t.push(Turn { role: Role::User, text: "more".into(), images: vec![] });
-        let r = build_request(ProviderKind::Anthropic, "https://api.anthropic.com/v1", "k", "claude-haiku-4-5", "sys", &t, None);
+        let r = build_request(ProviderKind::Anthropic, "https://api.anthropic.com/v1", "k", "claude-haiku-4-5", "sys", &t, None, &GenOptions::default());
         assert_eq!(r.url, "https://api.anthropic.com/v1/messages");
         let b: Value = serde_json::from_str(&r.body).unwrap();
         let m = b["messages"].as_array().unwrap();
@@ -555,7 +652,7 @@ mod tests {
 
     #[test]
     fn gemini_request_keeps_key_out_of_url() {
-        let r = build_request(ProviderKind::Gemini, "https://generativelanguage.googleapis.com/v1beta", "SECRET", "gemini-3.1-flash-lite", "sys", &turns(), None);
+        let r = build_request(ProviderKind::Gemini, "https://generativelanguage.googleapis.com/v1beta", "SECRET", "gemini-3.1-flash-lite", "sys", &turns(), None, &GenOptions::default());
         assert_eq!(r.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:streamGenerateContent?alt=sse");
         assert!(!r.url.contains("SECRET"));
         let b: Value = serde_json::from_str(&r.body).unwrap();
@@ -631,5 +728,27 @@ mod tests {
         assert_eq!(parse_models(ProviderKind::Openai, r#"{"data":[{"id":"b:free"},{"id":"a"}]}"#, true), vec!["b:free"]);
         let g = parse_models(ProviderKind::Gemini, r#"{"models":[{"name":"models/gemini-x","supportedGenerationMethods":["generateContent"]},{"name":"models/embed","supportedGenerationMethods":["embedContent"]}]}"#, false);
         assert_eq!(g, vec!["gemini-x"]);
+    }
+
+    #[test]
+    fn gemini_tools_thinking_and_parts() {
+        let opts = GenOptions { think: false, thinking_level: "low".into(), code_execution: true, web_search: true, safety_off: true };
+        let r = build_request(ProviderKind::Gemini, "https://g/v1beta", "K", "gemini-3.1-flash-lite", "", &turns(), None, &opts);
+        let b: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(b["generationConfig"]["thinkingConfig"]["thinkingLevel"], "minimal");
+        assert_eq!(b["tools"][0], json!({ "googleSearch": {} }));
+        assert_eq!(b["tools"][1], json!({ "codeExecution": {} }));
+        assert_eq!(b["safetySettings"][0]["threshold"], "BLOCK_NONE");
+        let on = GenOptions { think: true, thinking_level: "low".into(), ..Default::default() };
+        let r = build_request(ProviderKind::Gemini, "https://g/v1beta", "K", "gemini-3.1-flash-lite", "", &turns(), None, &on);
+        let b: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(b["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+        assert!(b.get("tools").is_none() && b.get("safetySettings").is_none());
+        let mut d = Decoder::new(ProviderKind::Gemini, "Gemini");
+        let ev = d.decode(r#"{"candidates":[{"content":{"parts":[{"executableCode":{"language":"PYTHON","code":"print(2+2)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"4\n"}},{"inlineData":{"mimeType":"image/png","data":"AAA"}}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://a.example","title":"A"}}]}}]}"#);
+        assert!(matches!(&ev[0], StreamEvent::Text(t) if t.contains("```python\nprint(2+2)")));
+        assert!(matches!(&ev[1], StreamEvent::Text(t) if t.contains("```output\n4")));
+        assert!(matches!(&ev[2], StreamEvent::Image(i) if i.mime == "image/png"));
+        assert!(matches!(&ev[3], StreamEvent::Sources(s) if s[0].url == "https://a.example"));
     }
 }

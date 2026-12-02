@@ -120,8 +120,32 @@ pub enum StreamEvent {
     Sources(Vec<crate::web::Source>),
     /// A memory change ("Saved to memory: …").
     Memory(String),
+    /// A picture made by the model (Gemini image models).
+    Image(Image),
     Error(String),
     Done,
+}
+
+/// Extra abilities of a request, used where the provider has them (Gemini).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GenOptions {
+    /// Think before answering (shown as "Thinking").
+    pub think: bool,
+    /// Gemini 3: "low" | "medium" | "high".
+    pub thinking_level: String,
+    /// Gemini runs Python to work things out.
+    pub code_execution: bool,
+    /// Gemini searches Google itself (grounding) instead of the app's web search.
+    pub web_search: bool,
+    /// Gemini's content filter off (BLOCK_NONE). The provider's own rules still apply.
+    pub safety_off: bool,
+}
+
+impl Default for GenOptions {
+    fn default() -> Self {
+        GenOptions { think: true, thinking_level: "high".into(), code_execution: false, web_search: false, safety_off: false }
+    }
 }
 
 /// A saved conversation (list entry).

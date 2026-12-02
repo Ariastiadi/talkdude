@@ -15,6 +15,11 @@ pub struct Character {
     pub greeting: String,
     pub example_dialogue: String,
     pub tags: Vec<String>,
+    /// Quick picks from the creator: personality traits (up to 6),
+    /// what the character is to the user, and how they write.
+    pub traits: Vec<String>,
+    pub relation: String,
+    pub style: Vec<String>,
     pub built_in: bool,
     /// A built-in the user edited (stored under the same id).
     pub customized: bool,
@@ -56,6 +61,9 @@ pub fn built_in() -> Vec<Character> {
             greeting: s.greeting,
             example_dialogue: s.example_dialogue,
             tags: s.tags,
+            traits: vec![],
+            relation: String::new(),
+            style: vec![],
             built_in: true,
             customized: false,
             updated: 0,
@@ -77,8 +85,10 @@ pub fn character_prompt(c: &Character, persona: &Persona) -> String {
         c.name
     );
     let fill = |t: &str| fill_names(t.trim(), &c.name, &persona.name);
-    if !c.personality.trim().is_empty() {
-        s.push_str(&format!("\n\n[Character]\n{}", fill(&c.personality)));
+    let quick = quick_profile(c, user);
+    if !c.personality.trim().is_empty() || !quick.is_empty() {
+        let body = [quick, fill(&c.personality)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
+        s.push_str(&format!("\n\n[Character]\n{body}"));
     }
     if !c.scenario.trim().is_empty() {
         s.push_str(&format!("\n\n[Scenario]\n{}", fill(&c.scenario)));
@@ -87,6 +97,29 @@ pub fn character_prompt(c: &Character, persona: &Persona) -> String {
         s.push_str(&format!("\n\n[Example dialogue, for style only]\n{}", fill(&c.example_dialogue)));
     }
     s
+}
+
+/// Options offered by the character creator.
+pub const TRAITS: &[&str] = &[
+    "Cheerful", "Caring", "Witty", "Sarcastic", "Shy", "Confident", "Calm", "Chaotic",
+    "Wise", "Mysterious", "Playful", "Flirty", "Grumpy", "Nerdy", "Brave", "Dramatic",
+];
+pub const RELATIONS: &[&str] = &["Friend", "Best friend", "Partner", "Crush", "Mentor", "Sibling", "Rival", "Coworker", "Stranger"];
+pub const STYLES: &[&str] = &["Casual", "Formal", "Short replies", "Long replies", "Uses emojis", "Describes actions", "Funny", "Poetic"];
+
+/// The creator's quick picks as plain sentences.
+pub fn quick_profile(c: &Character, user: &str) -> String {
+    let mut out = Vec::new();
+    if !c.traits.is_empty() {
+        out.push(format!("Personality: {}.", c.traits.join(", ").to_lowercase()));
+    }
+    if !c.relation.trim().is_empty() {
+        out.push(format!("{} is {user}'s {}.", c.name, c.relation.trim().to_lowercase()));
+    }
+    if !c.style.is_empty() {
+        out.push(format!("Writing style: {}.", c.style.join(", ").to_lowercase()));
+    }
+    out.join(" ")
 }
 
 pub fn persona_prompt(p: &Persona) -> Option<String> {
