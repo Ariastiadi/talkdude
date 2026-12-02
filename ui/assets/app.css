@@ -283,3 +283,27 @@ button:disabled { cursor: default; opacity: .45; }
   .welcome { padding-top: 10vh; }
 }
 @media (prefers-reduced-motion: reduce) { .sidebar { transition: none; } .typing span { animation: none; opacity: .6; } }
+
+/* Voice */
+.mic-btn.rec { color: #fff; background: var(--td-accent); animation: pulse 1.2s infinite; }
+.mic-btn.wait { opacity: .6; }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgb(215 25 33 / .5); } 50% { box-shadow: 0 0 0 8px rgb(215 25 33 / 0); } }
+.voice-chat {
+  position: fixed; inset: 0; z-index: 25; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px;
+  background: var(--md-sys-color-background); padding: 24px; padding-top: calc(24px + env(safe-area-inset-top));
+}
+.voice-close { position: absolute; top: calc(12px + env(safe-area-inset-top)); right: 12px; }
+.voice-orb {
+  width: 180px; height: 180px; border-radius: 50%; border: 0; display: grid; place-items: center;
+  background: radial-gradient(circle, var(--md-sys-color-surface-container-highest) 0 2px, transparent 3px) 0 0 / 14px 14px, var(--md-sys-color-surface-container);
+  transition: transform .12s ease-out;
+}
+.voice-orb .voice-dot { width: 22px; height: 22px; border-radius: 50%; background: var(--td-accent); }
+.voice-orb.transcribing .voice-dot, .voice-orb.thinking .voice-dot { animation: blink 1.2s infinite; }
+.voice-orb.speaking { background-color: var(--md-sys-color-primary); }
+.voice-orb.paused .voice-dot { background: var(--md-sys-color-outline); }
+.voice-label { font-family: var(--td-dot-font); font-weight: 700; font-size: 20px; text-align: center; }
+.voice-heard { max-width: 560px; text-align: center; color: var(--md-sys-color-on-surface-variant); min-height: 3em; }
+.form-head { margin: 8px 0 0; font-size: 15px; }
+.dev-row.chosen { border-color: var(--md-sys-color-outline); }
+.plain-select { width: 100%; padding: 10px 12px; border-radius: var(--md-sys-shape-corner-small); border: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface); color: var(--md-sys-color-on-surface); font-size: 15px; }
