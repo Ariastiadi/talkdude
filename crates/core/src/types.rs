@@ -1,0 +1,154 @@
+//! Data shared by the backend and the UI. Everything here is plain data (serde),
+//! so it crosses the Tauri bridge as JSON unchanged.
+
+use serde::{Deserialize, Serialize};
+
+/// Which wire protocol a provider speaks.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    /// Google Gemini (generativelanguage.googleapis.com).
+    Gemini,
+    /// OpenAI and every OpenAI-compatible server (Groq, OpenRouter, DeepSeek, Mistral, Ollama, ...).
+    Openai,
+    /// Anthropic Claude.
+    Anthropic,
+}
+
+/// A provider as the UI sees it. The API key is never part of this: the backend
+/// keeps keys to itself and only tells the UI whether one is saved.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Provider {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub name: String,
+    /// Base URL without trailing slash, e.g. https://api.openai.com/v1
+    pub base_url: String,
+    /// Model ids shown in the model picker.
+    pub models: Vec<String>,
+    /// True when an API key is saved for this provider (filled in by the backend).
+    #[serde(default)]
+    pub has_key: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Model,
+}
+
+/// A picture attached to a turn (base64, no data: prefix).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    pub mime: String,
+    pub data: String,
+}
+
+/// One turn of the conversation as sent to a model.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub role: Role,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<Image>,
+}
+
+/// What the UI asks the backend to send.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRequest {
+    pub provider_id: String,
+    pub model: String,
+    #[serde(default)]
+    pub system: String,
+    pub turns: Vec<Turn>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub prompt_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+/// Streamed from the backend to the UI while a reply is being written.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum StreamEvent {
+    Text(String),
+    Thinking(String),
+    Usage(Usage),
+    /// Something the user should know that is not an error (e.g. pictures were skipped).
+    Notice(String),
+    Error(String),
+    Done,
+}
+
+/// A saved conversation (list entry).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+    /// Composite model id ("providerId::model").
+    pub model: String,
+    pub created: i64,
+    pub updated: i64,
+}
+
+/// A saved message.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub conversation_id: String,
+    pub role: Role,
+    pub text: String,
+    #[serde(default)]
+    pub thinking: String,
+    #[serde(default)]
+    pub images: Vec<Image>,
+    /// Set when the reply failed; shown under the message.
+    #[serde(default)]
+    pub error: Option<String>,
+    pub created: i64,
+}
+
+/// Separator in composite model ids: "providerId::model".
+pub const MODEL_SEP: &str = "::";
+
+pub fn make_model_id(provider_id: &str, model: &str) -> String {
+    format!("{provider_id}{MODEL_SEP}{model}")
+}
+
+/// Splits "providerId::model". Returns None when there is no separator.
+pub fn split_model_id(id: &str) -> Option<(&str, &str)> {
+    id.split_once(MODEL_SEP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_ids_round_trip() {
+        let id = make_model_id("groq", "qwen/qwen3-32b");
+        assert_eq!(split_model_id(&id), Some(("groq", "qwen/qwen3-32b")));
+        assert_eq!(split_model_id("plain"), None);
+    }
+
+    #[test]
+    fn stream_event_json_shape() {
+        let j = serde_json::to_string(&StreamEvent::Text("hi".into())).unwrap();
+        assert_eq!(j, r#"{"type":"text","value":"hi"}"#);
+        let j = serde_json::to_string(&StreamEvent::Done).unwrap();
+        assert_eq!(j, r#"{"type":"done"}"#);
+    }
+}

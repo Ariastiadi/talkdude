@@ -1,0 +1,350 @@
+//! Streaming a chat answer over HTTP (native only; the backend uses this).
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use tokio::sync::watch;
+
+use crate::protocol::{
+    build_request, friendly_http_error, has_images, is_image_rejection, without_images, Decoder, HttpRequest,
+    SseParser, IMAGE_SKIPPED,
+};
+use crate::types::{ProviderKind, StreamEvent, Turn};
+
+/// Everything needed to reach one provider. Built by the backend; the key never leaves it.
+pub struct Endpoint<'a> {
+    pub kind: ProviderKind,
+    pub name: &'a str,
+    pub base_url: &'a str,
+    pub api_key: &'a str,
+}
+
+/// No data for this long means the connection is dead.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+pub fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .user_agent(concat!("talkdude/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("http client")
+}
+
+fn apply(client: &reqwest::Client, r: &HttpRequest, post: bool) -> reqwest::RequestBuilder {
+    let mut b = if post { client.post(&r.url).body(r.body.clone()) } else { client.get(&r.url) };
+    for (k, v) in &r.headers {
+        b = b.header(k, v);
+    }
+    b
+}
+
+/// Takes the longest valid UTF-8 prefix out of `buf` (a character may be split across chunks).
+fn take_utf8(buf: &mut Vec<u8>) -> String {
+    let valid = match std::str::from_utf8(buf) {
+        Ok(_) => buf.len(),
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        // Truly invalid bytes: decode lossily rather than stall.
+        Err(_) => {
+            let s = String::from_utf8_lossy(buf).into_owned();
+            buf.clear();
+            return s;
+        }
+    };
+    let s = String::from_utf8(buf[..valid].to_vec()).unwrap_or_default();
+    buf.drain(..valid);
+    s
+}
+
+/// Streams one answer. Always ends with exactly one `StreamEvent::Done`.
+/// Setting `cancel` to true stops quietly (no error).
+pub async fn stream_chat(
+    client: &reqwest::Client,
+    ep: &Endpoint<'_>,
+    model: &str,
+    system: &str,
+    turns: &[Turn],
+    max_tokens: Option<u32>,
+    mut cancel: watch::Receiver<bool>,
+    mut emit: impl FnMut(StreamEvent),
+) {
+    let mut turns: Vec<Turn> = turns.to_vec();
+    let mut retried_without_images = false;
+    loop {
+        if *cancel.borrow() {
+            break;
+        }
+        let req = build_request(ep.kind, ep.base_url, ep.api_key, model, system, &turns, max_tokens);
+        let sent = tokio::select! {
+            r = apply(client, &req, true).send() => Some(r),
+            _ = cancel.wait_for(|c| *c) => None,
+        };
+        let resp = match sent {
+            None => break,
+            Some(Ok(r)) => r,
+            Some(Err(_)) => {
+                emit(StreamEvent::Error(format!(
+                    "Could not connect to {}. Check your internet connection or the Base URL.",
+                    ep.name
+                )));
+                break;
+            }
+        };
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            if !retried_without_images && has_images(&turns) && is_image_rejection(status, &body) {
+                emit(StreamEvent::Notice(IMAGE_SKIPPED.to_string()));
+                turns = without_images(&turns);
+                retried_without_images = true;
+                continue;
+            }
+            emit(StreamEvent::Error(friendly_http_error(status, &body, ep.name)));
+            break;
+        }
+
+        let mut decoder = Decoder::new(ep.kind, ep.name);
+        let mut parser = SseParser::new();
+        let mut bytes = resp.bytes_stream();
+        let mut pending: Vec<u8> = Vec::new();
+        let mut errored = false;
+        let mut cancelled = false;
+        fn handle(payloads: Vec<String>, decoder: &mut Decoder, errored: &mut bool, emit: &mut impl FnMut(StreamEvent)) {
+            for p in payloads {
+                for ev in decoder.decode(&p) {
+                    if matches!(ev, StreamEvent::Error(_)) {
+                        *errored = true;
+                    }
+                    emit(ev);
+                }
+            }
+        }
+        loop {
+            let next = tokio::select! {
+                n = tokio::time::timeout(IDLE_TIMEOUT, bytes.next()) => n,
+                _ = cancel.wait_for(|c| *c) => { cancelled = true; break; }
+            };
+            match next {
+                Err(_) => {
+                    emit(StreamEvent::Error(format!("{} stopped responding. Try again.", ep.name)));
+                    errored = true;
+                    break;
+                }
+                Ok(None) => break,
+                Ok(Some(Err(_))) => {
+                    emit(StreamEvent::Error(format!("The connection to {} was lost. Try again.", ep.name)));
+                    errored = true;
+                    break;
+                }
+                Ok(Some(Ok(chunk))) => {
+                    pending.extend_from_slice(&chunk);
+                    let text = take_utf8(&mut pending);
+                    let payloads = parser.feed(&text);
+                    handle(payloads, &mut decoder, &mut errored, &mut emit);
+                }
+            }
+        }
+        if !cancelled {
+            if !pending.is_empty() {
+                let rest = String::from_utf8_lossy(&pending).into_owned();
+                let payloads = parser.feed(&rest);
+                handle(payloads, &mut decoder, &mut errored, &mut emit);
+            }
+            let payloads = parser.finish();
+            handle(payloads, &mut decoder, &mut errored, &mut emit);
+            if !errored && !decoder.got_text() {
+                emit(StreamEvent::Error(format!(
+                    "{} sent back an empty answer. Try again or pick another model.",
+                    ep.name
+                )));
+            }
+        }
+        break;
+    }
+    emit(StreamEvent::Done);
+}
+
+/// Lists models (also proves the key and URL work).
+pub async fn list_models(client: &reqwest::Client, ep: &Endpoint<'_>, free_only: bool) -> Result<Vec<String>, String> {
+    let req = crate::protocol::models_request(ep.kind, ep.base_url, ep.api_key);
+    let resp = apply(client, &req, false).send().await.map_err(|_| {
+        format!("Could not connect to {}. Check your internet connection or the Base URL.", ep.name)
+    })?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(friendly_http_error(status, &body, ep.name));
+    }
+    Ok(crate::protocol::parse_models(ep.kind, &body, free_only))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Role;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A one-shot HTTP server that answers each connection with the next canned response.
+    async fn serve(responses: Vec<(u16, &'static str, Vec<&'static str>)>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for (status, ctype, chunks) in responses {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 65536];
+                // Read headers + body (Content-Length).
+                loop {
+                    let n = s.read(&mut buf).await.unwrap();
+                    req.extend_from_slice(&buf[..n]);
+                    let txt = String::from_utf8_lossy(&req).to_string();
+                    if let Some(i) = txt.find("\r\n\r\n") {
+                        let len = txt.lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        if req.len() >= i + 4 + len { break; }
+                    }
+                    if n == 0 { break; }
+                }
+                bodies.push(String::from_utf8_lossy(&req).to_string());
+                let head = format!("HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\nconnection: close\r\n\r\n");
+                s.write_all(head.as_bytes()).await.unwrap();
+                for c in chunks {
+                    s.write_all(c.as_bytes()).await.unwrap();
+                    s.flush().await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                s.shutdown().await.ok();
+            }
+            bodies
+        });
+        (format!("http://{addr}/v1"), h)
+    }
+
+    fn ep(base: &str) -> Endpoint<'_> {
+        Endpoint { kind: ProviderKind::Openai, name: "Test", base_url: base, api_key: "sk-test" }
+    }
+
+    async fn run(base: &str, turns: Vec<Turn>) -> Vec<StreamEvent> {
+        let (_tx, rx) = watch::channel(false);
+        let mut evs = Vec::new();
+        stream_chat(&client(), &ep(base), "m", "sys", &turns, None, rx, |e| evs.push(e)).await;
+        evs
+    }
+
+    fn hello() -> Vec<Turn> {
+        vec![Turn { role: Role::User, text: "hi".into(), images: vec![] }]
+    }
+
+    #[tokio::test]
+    async fn streams_text_split_mid_character() {
+        // "é" (c3 a9) is split across two network chunks.
+        let (base, h) = serve_bytes(vec![
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"caf\xc3".to_vec(),
+            b"\xa9 ok\"}}]}\n\ndata: [DONE]\n\n".to_vec(),
+        ]).await;
+        let evs = run(&base, hello()).await;
+        assert_eq!(evs, vec![StreamEvent::Text("café ok".into()), StreamEvent::Done]);
+        let req = h.await.unwrap();
+        assert!(req.contains("authorization: Bearer sk-test") || req.contains("Authorization: Bearer sk-test"));
+    }
+
+    async fn serve_bytes(chunks: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; 65536];
+            let n = s.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n").await.unwrap();
+            for c in chunks {
+                s.write_all(&c).await.unwrap();
+                s.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            s.shutdown().await.ok();
+            req
+        });
+        (format!("http://{addr}/v1"), h)
+    }
+
+    #[tokio::test]
+    async fn http_error_is_friendly() {
+        let (base, _h) = serve(vec![(401, "application/json", vec!["{\"error\":{\"message\":\"bad key\"}}"])]).await;
+        let evs = run(&base, hello()).await;
+        assert!(matches!(&evs[0], StreamEvent::Error(m) if m.contains("invalid API key")));
+        assert_eq!(evs.last(), Some(&StreamEvent::Done));
+        assert_eq!(evs.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn retries_without_pictures() {
+        let (base, h) = serve(vec![
+            (400, "application/json", vec!["{\"error\":{\"message\":\"model does not support image input\"}}"]),
+            (200, "text/event-stream", vec!["data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"]),
+        ]).await;
+        let turns = vec![Turn {
+            role: Role::User,
+            text: "look".into(),
+            images: vec![crate::types::Image { mime: "image/png".into(), data: "QUJD".into() }],
+        }];
+        let evs = run(&base, turns).await;
+        assert_eq!(evs, vec![
+            StreamEvent::Notice(IMAGE_SKIPPED.into()),
+            StreamEvent::Text("ok".into()),
+            StreamEvent::Done,
+        ]);
+        let reqs = h.await.unwrap();
+        assert!(reqs[0].contains("image_url"));
+        assert!(!reqs[1].contains("image_url"));
+    }
+
+    #[tokio::test]
+    async fn empty_answer_is_explained() {
+        let (base, _h) = serve(vec![(200, "text/event-stream", vec!["data: [DONE]\n\n"])]).await;
+        let evs = run(&base, hello()).await;
+        assert!(matches!(&evs[0], StreamEvent::Error(m) if m.contains("empty answer")));
+    }
+
+    #[tokio::test]
+    async fn connection_refused() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        drop(l);
+        let evs = run(&format!("http://{addr}/v1"), hello()).await;
+        assert!(matches!(&evs[0], StreamEvent::Error(m) if m.contains("Could not connect")));
+    }
+
+    #[tokio::test]
+    async fn stop_ends_quietly() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; 65536];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let (tx, rx) = watch::channel(false);
+        let base = format!("http://{addr}/v1");
+        let task = tokio::spawn(async move {
+            let mut evs = Vec::new();
+            stream_chat(&client(), &ep(&base), "m", "", &hello(), None, rx, |e| evs.push(e)).await;
+            evs
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tx.send(true).unwrap();
+        let evs = tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+        assert_eq!(evs, vec![StreamEvent::Text("a".into()), StreamEvent::Done]);
+    }
+
+    #[tokio::test]
+    async fn lists_models() {
+        let (base, _h) = serve(vec![(200, "application/json", vec!["{\"data\":[{\"id\":\"b\"},{\"id\":\"a\"}]}"])]).await;
+        let m = list_models(&client(), &ep(&base), false).await.unwrap();
+        assert_eq!(m, vec!["a", "b"]);
+    }
+}
