@@ -1,0 +1,9 @@
+[build]
+target = "index.html"
+dist = "dist"
+# Relative asset paths so the same build works inside the app and as a local file.
+public_url = "./"
+filehash = true
+
+[serve]
+port = 1420
