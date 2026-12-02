@@ -3,6 +3,8 @@ dist
 .vscode
 dist-file
 windows-edge/app
+windows-edge/talkdude-edge
+windows-edge/build
 windows-edge/talkdude.ico
 windows-edge/*.exe
 target/
