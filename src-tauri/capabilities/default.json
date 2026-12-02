@@ -8,19 +8,6 @@
   "permissions": [
     "core:default",
     "core:window:allow-show",
-    "opener:default",
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "https://**"
-        },
-        {
-          "url": "http://**"
-        }
-      ]
-    },
-    "fs:allow-write-file",
-    "fs:scope-download-recursive"
+    "opener:default"
   ]
 }
