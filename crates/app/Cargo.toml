@@ -1,0 +1,40 @@
+[package]
+name = "talkdude-app"
+version = "2.0.1"
+description = "talkdude app backend: the data, answers, memory, files and voice, shared by the Tauri app and the browser (Edge) version"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+talkdude-core = { path = "../core", features = ["net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+url = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
+# Reading attached documents (PDF, Word).
+pdf-extract = "0.12"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+# Voice input: Whisper speech recognition in pure Rust.
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.12.28", default-features = false, features = ["stream", "rustls-tls"] }
+tokio = { version = "1", features = ["sync", "time", "macros"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+# "Run" for JavaScript in answers (sandboxed, pure Rust).
+boa_engine = "0.22.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+reqwest = { version = "0.12.28", default-features = false, features = ["stream"] }
+tokio = { version = "1", features = ["sync", "macros"] }
+rusqlite = { version = "0.43" }
+uuid = { version = "1", features = ["v4", "js"] }
+boa_engine = { version = "0.22.0", features = ["js"] }
+js-sys = "0.3"
+getrandom = { version = "0.3", features = ["wasm_js"] }
