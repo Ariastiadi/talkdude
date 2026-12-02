@@ -227,6 +227,8 @@ pub fn import(s: &Store, data: &Value) -> rusqlite::Result<Imported> {
                     created: m["createdAt"].as_i64().unwrap_or(0),
                     files: vec![],
                     sources: vec![],
+                    variants: vec![],
+                    variant: 0,
                 };
                 for p in m["parts"].as_array().unwrap_or(&empty) {
                     match p["type"].as_str() {

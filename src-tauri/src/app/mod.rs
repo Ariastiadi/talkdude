@@ -8,6 +8,7 @@ pub mod migrate;
 pub mod secrets;
 pub mod store;
 pub mod stt;
+pub mod transfer;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -296,6 +297,8 @@ pub fn td_conversation_create(
                 created: 0,
                 files: vec![],
                 sources: vec![],
+                variants: vec![],
+                variant: 0,
             })?;
         }
         Ok(conv)
@@ -365,6 +368,56 @@ pub fn td_message_edit(state: State<'_, AppState>, conversation_id: String, mess
 #[tauri::command]
 pub fn td_messages_truncate(state: State<'_, AppState>, conversation_id: String, message_id: String) -> Result<(), String> {
     with_store(&state, |s| s.truncate_from(&conversation_id, &message_id))
+}
+
+#[derive(Serialize)]
+pub struct RunOutput {
+    output: String,
+    error: Option<String>,
+}
+
+/// Runs JavaScript from an answer in a sandbox (no files, network or app access).
+#[tauri::command]
+pub async fn td_run_code(language: String, code: String) -> Result<RunOutput, String> {
+    let lang = language.to_ascii_lowercase();
+    if !["js", "javascript", "mjs", "node"].contains(&lang.as_str()) {
+        return Err("Only JavaScript can be run in talkdude 2.".into());
+    }
+    if code.len() > 100_000 {
+        return Err("This code is too long to run.".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let r = crate::run_core::run_js(&code);
+            let _ = tx.send(r);
+        })
+        .map_err(err)?;
+    let r = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(8)))
+        .await
+        .map_err(err)?;
+    match r {
+        Ok(r) => Ok(RunOutput { output: r.output, error: r.error }),
+        Err(_) => Ok(RunOutput { output: String::new(), error: Some("Stopped: the code ran for too long.".into()) }),
+    }
+}
+
+/// Shows another version of an answer.
+#[tauri::command]
+pub fn td_message_variant(state: State<'_, AppState>, message_id: String, index: usize) -> Result<Message, String> {
+    with_store(&state, |s| {
+        let mut m = s.message(&message_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if index < m.variants.len() {
+            let cur = m.as_variant();
+            if let Some(slot) = m.variants.get_mut(m.variant) {
+                *slot = cur;
+            }
+            m.show_variant(index);
+            s.update_answer(&m)?;
+        }
+        Ok(m)
+    })
 }
 
 #[tauri::command]

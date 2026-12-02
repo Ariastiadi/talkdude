@@ -72,7 +72,7 @@ fn conv_row(r: &Row) -> rusqlite::Result<Conversation> {
     })
 }
 
-const MSG_COLS: &str = "id, conversation_id, role, text, thinking, images, error, created, files, sources";
+const MSG_COLS: &str = "id, conversation_id, role, text, thinking, images, error, created, files, sources, variants, variant";
 
 fn msg_row(r: &Row) -> rusqlite::Result<Message> {
     let role: String = r.get(2)?;
@@ -90,6 +90,8 @@ fn msg_row(r: &Row) -> rusqlite::Result<Message> {
         created: r.get(7)?,
         files: serde_json::from_str(&files).unwrap_or_default(),
         sources: serde_json::from_str(&sources).unwrap_or_default(),
+        variants: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
+        variant: r.get::<_, i64>(11)?.max(0) as usize,
     })
 }
 
@@ -136,6 +138,15 @@ impl Store {
                  CREATE TABLE IF NOT EXISTS characters (
                      id TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL);
                  PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        if version < 3 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE messages ADD COLUMN variants TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE messages ADD COLUMN variant INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?;
         }
@@ -231,8 +242,8 @@ impl Store {
             m.created = now_ms();
         }
         self.conn.execute(
-            "INSERT INTO messages (id, conversation_id, role, text, thinking, images, error, created, files, sources, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+            "INSERT INTO messages (id, conversation_id, role, text, thinking, images, error, created, files, sources, variants, variant, seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                      (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2))",
             params![
                 m.id,
@@ -244,7 +255,9 @@ impl Store {
                 m.error,
                 m.created,
                 json(&m.files),
-                json(&m.sources)
+                json(&m.sources),
+                json(&m.variants),
+                m.variant as i64
             ],
         )?;
         self.conn.execute(
@@ -252,6 +265,31 @@ impl Store {
             params![m.conversation_id, m.created],
         )?;
         Ok(m)
+    }
+
+    pub fn message(&self, id: &str) -> rusqlite::Result<Option<Message>> {
+        self.conn
+            .query_row(&format!("SELECT {MSG_COLS} FROM messages WHERE id = ?1"), [id], msg_row)
+            .optional()
+    }
+
+    /// Saves a changed answer (new version, or another version shown).
+    pub fn update_answer(&self, m: &Message) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET text = ?2, thinking = ?3, error = ?4, sources = ?5, variants = ?6, variant = ?7 WHERE id = ?1",
+            params![m.id, m.text, m.thinking, m.error, json(&m.sources), json(&m.variants), m.variant as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Messages before this one (for writing it again).
+    pub fn messages_before(&self, conversation_id: &str, message_id: &str) -> rusqlite::Result<Vec<Message>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {MSG_COLS} FROM messages WHERE conversation_id = ?1
+               AND seq < (SELECT seq FROM messages WHERE id = ?2 AND conversation_id = ?1) ORDER BY seq"
+        ))?;
+        let rows = st.query_map(params![conversation_id, message_id], msg_row)?;
+        rows.collect()
     }
 
     /// Changes a message's text (edit).
@@ -432,6 +470,8 @@ mod tests {
             created: 0,
             files: vec![],
             sources: vec![],
+            variants: vec![],
+            variant: 0,
         }
     }
 
@@ -455,6 +495,12 @@ mod tests {
         s.add_message(msg(&c.id, Role::Model, "two")).unwrap();
         s.truncate_from(&c.id, &b.id).unwrap();
         assert_eq!(s.messages(&c.id).unwrap().len(), 2, "b was already gone, nothing else removed");
+        let mut m = s.messages(&c.id).unwrap().pop().unwrap();
+        m.push_variant(talkdude_core::Variant { text: "again".into(), ..Default::default() });
+        s.update_answer(&m).unwrap();
+        let back = s.message(&m.id).unwrap().unwrap();
+        assert_eq!((back.text.as_str(), back.variants.len(), back.variant), ("again", 2, 1));
+        assert_eq!(s.messages_before(&c.id, &m.id).unwrap().len(), 1);
         s.set_pinned(&c.id, true).unwrap();
         assert!(s.conversations().unwrap()[0].pinned);
         s.delete_conversation(&c.id).unwrap();

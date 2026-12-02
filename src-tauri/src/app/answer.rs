@@ -27,7 +27,7 @@ struct Context {
     custom_system: String,
 }
 
-fn load_context(s: &Store, conversation_id: &str) -> rusqlite::Result<Option<Context>> {
+fn load_context(s: &Store, conversation_id: &str, replace: Option<&str>) -> rusqlite::Result<Option<Context>> {
     let Some(conv) = s.conversation(conversation_id)? else { return Ok(None) };
     let settings = load_settings(s);
     let persona: Persona = s
@@ -39,7 +39,10 @@ fn load_context(s: &Store, conversation_id: &str) -> rusqlite::Result<Option<Con
         None => None,
     };
     Ok(Some(Context {
-        messages: s.messages(conversation_id)?,
+        messages: match replace {
+            Some(id) => s.messages_before(conversation_id, id)?,
+            None => s.messages(conversation_id)?,
+        },
         character,
         persona,
         notes: s.notes()?,
@@ -157,7 +160,7 @@ pub async fn td_chat(
         }
     };
 
-    let Some(ctx) = with_store(&state, |s| load_context(s, &conversation_id))? else {
+    let Some(ctx) = with_store(&state, |s| load_context(s, &conversation_id, options.replace.as_deref()))? else {
         unregister(&state);
         return fail("This chat was deleted.".into());
     };
@@ -368,19 +371,31 @@ pub async fn td_chat(
     if with_store(&state, |s| s.conversation(&conversation_id))?.is_none() {
         return Ok(None); // deleted while answering
     }
-    let m = Message {
-        id: String::new(),
-        conversation_id: conversation_id.clone(),
-        role: Role::Model,
-        text,
-        thinking,
-        images: vec![],
-        error: error.clone(),
-        created: 0,
-        files: vec![],
-        sources,
+    let saved = match options.replace.as_deref() {
+        Some(id) => {
+            let Some(mut old) = with_store(&state, |s| s.message(id))? else { return Ok(None) };
+            old.push_variant(talkdude_core::Variant { text, thinking, sources, error: error.clone() });
+            with_store(&state, |s| s.update_answer(&old))?;
+            old
+        }
+        None => {
+            let m = Message {
+                id: String::new(),
+                conversation_id: conversation_id.clone(),
+                role: Role::Model,
+                text,
+                thinking,
+                images: vec![],
+                error: error.clone(),
+                created: 0,
+                files: vec![],
+                sources,
+                variants: vec![],
+                variant: 0,
+            };
+            with_store(&state, |s| s.add_message(m))?
+        }
     };
-    let saved = with_store(&state, |s| s.add_message(m))?;
 
     // 5. Learn durable facts about the user, in the background (normal chats only).
     if ctx.learning && !is_character && !was_command && error.is_none() && !stopped && memory::worth_learning(&user_text) {
