@@ -1,0 +1,105 @@
+name: talkdude 2 (Rust)
+
+# Checks for the Rust rewrite (crates/core, ui/, src-tauri/src/app). The shipping
+# app (1.x) is built and released by release.yml as before.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'ui/**'
+      - 'src-tauri/src/app/**'
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/tauri.rust.conf.json'
+      - 'tests/rust-ui.mjs'
+      - '.github/workflows/rust-port.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TRUNK_VERSION: v0.21.14
+
+jobs:
+  core-and-ui:
+    name: Core tests + Rust UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            crates/core/target/
+            ui/target/
+          key: ${{ runner.os }}-rust2-${{ hashFiles('crates/core/Cargo.toml', 'ui/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-rust2-
+
+      - name: Core tests (providers, streaming, markdown safety)
+        run: cargo test --manifest-path crates/core/Cargo.toml --features net
+
+      - name: Install Trunk
+        run: |
+          curl -sSL "https://github.com/trunk-rs/trunk/releases/download/${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar xz -C /usr/local/bin
+          trunk --version
+
+      - name: Build the Rust UI (WebAssembly)
+        working-directory: ui
+        run: trunk build --release
+
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install Playwright
+        run: |
+          bun install --frozen-lockfile
+          npx playwright install --with-deps chromium
+
+      - name: End-to-end test of the Rust UI
+        run: node tests/rust-ui.mjs ui/dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: talkdude2-ui
+          path: ui/dist
+          retention-days: 14
+
+  backend:
+    name: Backend tests (database, keys, URL rules)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf cmake clang libclang-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            src-tauri/target/
+          key: ${{ runner.os }}-rust2-backend-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-rust2-backend-
+
+      - name: Make an empty frontend folder for the build check
+        run: mkdir -p dist
+
+      - name: Backend tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib app::
