@@ -36,8 +36,8 @@ fn models_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Only plain file names ending in .gguf are accepted (no paths).
-fn model_path(app: &AppHandle, file: &str) -> Result<PathBuf, String> {
-    let ok = file.ends_with(".gguf")
+pub fn model_path(app: &AppHandle, file: &str) -> Result<PathBuf, String> {
+    let ok = (file.ends_with(".gguf") || file.ends_with(".safetensors"))
         && !file.contains('/')
         && !file.contains('\\')
         && !file.contains("..")

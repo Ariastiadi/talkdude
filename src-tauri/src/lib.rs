@@ -1,6 +1,7 @@
 mod app;
 mod llm;
 mod llm_core;
+mod stt_core;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -81,6 +82,10 @@ pub fn run() {
             app::td_device_models,
             app::td_import_v1,
             app::answer::td_chat,
+            app::stt::td_stt_models,
+            app::stt::td_transcribe,
+            app::stt::td_transcribe_stop,
+            app::stt::td_stt_unload,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
