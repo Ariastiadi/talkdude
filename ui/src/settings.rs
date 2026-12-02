@@ -8,14 +8,7 @@ use talkdude_core::{Provider, ProviderKind};
 
 use crate::bridge;
 use crate::icons;
-use crate::state::ctx;
-
-#[derive(Clone, Copy, PartialEq)]
-enum Tab {
-    Providers,
-    Persona,
-    Appearance,
-}
+use crate::state::{ctx, SettingsTab};
 
 /// The provider being added or edited.
 #[derive(Clone, Default, PartialEq)]
@@ -91,9 +84,9 @@ fn kind_label(k: ProviderKind) -> &'static str {
 #[component]
 pub fn SettingsDialog() -> impl IntoView {
     let c = ctx();
-    let tab = RwSignal::new(Tab::Providers);
+    let tab = c.settings_tab;
     let close = move || c.settings_open.set(false);
-    let tab_btn = move |t: Tab, label: &'static str| {
+    let tab_btn = move |t: SettingsTab, label: &'static str| {
         view! {
             <button class="tab" class:active=move || tab.get() == t role="tab" aria-selected=move || (tab.get() == t).to_string()
                 on:click=move |_| tab.set(t)>{label}</button>
@@ -107,15 +100,23 @@ pub fn SettingsDialog() -> impl IntoView {
                     <button class="icon-btn" aria-label="Close" on:click=move |_| close()>{icons::close()}</button>
                 </div>
                 <div class="tabs" role="tablist">
-                    {tab_btn(Tab::Providers, "AI providers")}
-                    {tab_btn(Tab::Persona, "Persona")}
-                    {tab_btn(Tab::Appearance, "Appearance")}
+                    {tab_btn(SettingsTab::Providers, "AI providers")}
+                    {tab_btn(SettingsTab::Device, "On-device AI")}
+                    {tab_btn(SettingsTab::Persona, "You & style")}
+                    {tab_btn(SettingsTab::Memory, "Memory")}
+                    {tab_btn(SettingsTab::Voice, "Voice")}
+                    {tab_btn(SettingsTab::Appearance, "Appearance")}
+                    {tab_btn(SettingsTab::Data, "Data")}
                 </div>
                 <div class="dialog-body">
                     {move || match tab.get() {
-                        Tab::Providers => view! { <Providers /> }.into_any(),
-                        Tab::Persona => view! { <Persona /> }.into_any(),
-                        Tab::Appearance => view! { <Appearance /> }.into_any(),
+                        SettingsTab::Providers => view! { <Providers /> }.into_any(),
+                        SettingsTab::Device => view! { <Device /> }.into_any(),
+                        SettingsTab::Persona => view! { <PersonaTab /> }.into_any(),
+                        SettingsTab::Memory => view! { <Memory /> }.into_any(),
+                        SettingsTab::Voice => view! { <Voice /> }.into_any(),
+                        SettingsTab::Appearance => view! { <Appearance /> }.into_any(),
+                        SettingsTab::Data => view! { <Data /> }.into_any(),
                     }}
                 </div>
             </div>
@@ -285,26 +286,269 @@ fn Providers() -> impl IntoView {
     }
 }
 
+fn gb(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    } else {
+        format!("{} MB", bytes / 1_000_000)
+    }
+}
+
 #[component]
-fn Persona() -> impl IntoView {
+fn Device() -> impl IntoView {
     let c = ctx();
-    let text = RwSignal::new(c.settings.with_untracked(|s| s.system_prompt.clone()));
+    let confirm = RwSignal::new(None::<String>);
+    view! {
+        <p class="hint">"These models run on this device: no key, no limits, works offline. Bigger models answer better but need more memory and are slower."</p>
+        <div class="prov-list">
+            <For each=move || c.device.get() key=|m| (m.key.clone(), m.downloaded, m.vision_downloaded) let(m)>
+                {
+                    let (file, url, size) = (m.file.clone(), m.url.clone(), m.size);
+                    let file_p = file.clone();
+                    let file_c = file.clone();
+                    let file_d = file.clone();
+                    let vfile = m.vision_file.clone();
+                    let vurl = m.vision_url.clone();
+                    let vsize = m.vision_size;
+                    let key = m.key.clone();
+                    let key2 = m.key.clone();
+                    let progress = Signal::derive(move || c.downloads.with(|d| d.get(&file_p).copied()));
+                    let vprog = {
+                        let vf = vfile.clone().unwrap_or_default();
+                        Signal::derive(move || c.downloads.with(|d| d.get(&vf).copied()))
+                    };
+                    let vfile_del = vfile.clone();
+                    view! {
+                        <div class="dev-row">
+                            <div class="prov-name">{m.name.clone()}<span class="dev-size">{gb(m.size)}</span></div>
+                            <div class="prov-meta">{m.note.clone()}</div>
+                            {move || progress.get().map(|p| view! {
+                                <div class="bar" role="progressbar" aria-valuenow=(p * 100.0).round().to_string()><div class="bar-fill" style=format!("width:{:.1}%", p * 100.0)></div></div>
+                            })}
+                            <div class="form-actions">
+                                {if m.downloaded {
+                                    let k = key.clone();
+                                    view! {
+                                        <button class="btn-primary" on:click=move |_| { c.set_model(format!("device::{k}")); c.settings_open.set(false); }>"Use"</button>
+                                        <Show when={let k2 = key2.clone(); move || confirm.get().as_deref() == Some(k2.as_str())}
+                                            fallback={let k3 = key2.clone(); move || { let k3 = k3.clone(); view! { <button class="btn" on:click=move |_| confirm.set(Some(k3.clone()))>{icons::trash()}<span>"Remove"</span></button> } }}>
+                                            {
+                                                let f = file_d.clone();
+                                                let vf = vfile_del.clone();
+                                                view! {
+                                                    <button class="btn danger" on:click=move |_| {
+                                                        let f = f.clone();
+                                                        let vf = vf.clone();
+                                                        confirm.set(None);
+                                                        spawn_local(async move {
+                                                            let _ = bridge::device_delete(&f).await;
+                                                            if let Some(v) = vf { let _ = bridge::device_delete(&v).await; }
+                                                            c.reload_providers();
+                                                        });
+                                                    }>"Remove it"</button>
+                                                }
+                                            }
+                                        </Show>
+                                    }.into_any()
+                                } else {
+                                    let (f, u) = (file.clone(), url.clone());
+                                    let fc = file_c.clone();
+                                    view! {
+                                        <Show when=move || progress.get().is_none()
+                                            fallback=move || { let fc = fc.clone(); view! { <button class="btn" on:click=move |_| { let fc = fc.clone(); spawn_local(async move { let _ = bridge::device_cancel(&fc).await; }); }>"Cancel"</button> } }>
+                                            {
+                                                let (f, u) = (f.clone(), u.clone());
+                                                view! { <button class="btn-primary" on:click=move |_| c.download(f.clone(), u.clone(), size)>{icons::download()}<span>{format!("Download ({})", gb(size))}</span></button> }
+                                            }
+                                        </Show>
+                                    }.into_any()
+                                }}
+                                {(m.downloaded && vfile.is_some() && !m.vision_downloaded).then(|| {
+                                    let f = vfile.clone().unwrap_or_default();
+                                    let u = vurl.clone().unwrap_or_default();
+                                    view! {
+                                        <Show when=move || vprog.get().is_none()>
+                                            {
+                                                let (f, u) = (f.clone(), u.clone());
+                                                view! { <button class="btn" on:click=move |_| c.download(f.clone(), u.clone(), vsize)>{format!("Add picture support ({})", gb(vsize))}</button> }
+                                            }
+                                        </Show>
+                                    }
+                                })}
+                                {m.vision_downloaded.then(|| view! { <span class="status ok">"Can see pictures"</span> })}
+                            </div>
+                            {move || vprog.get().map(|p| view! {
+                                <div class="bar"><div class="bar-fill" style=format!("width:{:.1}%", p * 100.0)></div></div>
+                            })}
+                        </div>
+                    }
+                }
+            </For>
+        </div>
+        <p class="hint">"Downloads come from Hugging Face and can continue after a break. On phones, Qwen 2.5 1.5B or Qwen 3.5 0.8B is a good start."</p>
+    }
+}
+
+#[component]
+fn PersonaTab() -> impl IntoView {
+    let c = ctx();
+    let p0 = c.persona.get_untracked();
+    let name = RwSignal::new(p0.name.clone());
+    let about = RwSignal::new(p0.description.clone());
+    let system = RwSignal::new(c.settings.with_untracked(|s| s.system_prompt.clone()));
     let saved = RwSignal::new(false);
     view! {
         <div class="form">
-            <label>"How should talkdude answer? (system prompt)"
-                <textarea rows="8" placeholder="e.g. Answer in Indonesian, short and friendly."
-                    prop:value=move || text.get()
-                    on:input=move |ev| { text.set(event_target_value(&ev)); saved.set(false); }></textarea>
-            </label>
+            <label>"Your name (characters use it)"
+                <input type="text" prop:value=move || name.get() on:input=move |ev| { name.set(event_target_value(&ev)); saved.set(false); } /></label>
+            <label>"About you (optional)"
+                <textarea rows="3" placeholder="e.g. I live in Jakarta and work in finance." prop:value=move || about.get()
+                    on:input=move |ev| { about.set(event_target_value(&ev)); saved.set(false); }></textarea></label>
+            <label>"How should talkdude answer? (leave empty for talkdude's own style)"
+                <textarea rows="6" placeholder="e.g. Answer in Indonesian, short and friendly." prop:value=move || system.get()
+                    on:input=move |ev| { system.set(event_target_value(&ev)); saved.set(false); }></textarea></label>
             <div class="form-actions">
                 <button class="btn-primary" on:click=move |_| {
-                    c.settings.update(|s| s.system_prompt = text.get_untracked());
+                    let p = talkdude_core::characters::Persona { name: name.get_untracked(), description: about.get_untracked() };
+                    c.persona.set(p.clone());
+                    c.settings.update(|s| s.system_prompt = system.get_untracked());
                     c.save_settings();
-                    saved.set(true);
+                    spawn_local(async move {
+                        match bridge::persona_save(&p).await {
+                            Ok(()) => saved.set(true),
+                            Err(e) => c.notify(e),
+                        }
+                    });
                 }>"Save"</button>
                 <Show when=move || saved.get()><span class="status ok">"Saved."</span></Show>
             </div>
+        </div>
+    }
+}
+
+#[component]
+fn Memory() -> impl IntoView {
+    let c = ctx();
+    let notes = RwSignal::new(Vec::<talkdude_core::memory::Note>::new());
+    let filter = RwSignal::new(String::new());
+    let new_note = RwSignal::new(String::new());
+    let clear_ask = RwSignal::new(false);
+    let reload = move || {
+        spawn_local(async move {
+            if let Ok(n) = bridge::notes().await {
+                notes.set(n);
+            }
+        });
+    };
+    reload();
+    view! {
+        <div class="form">
+            <label class="radio">
+                <input type="checkbox" prop:checked=move || c.settings.with(|s| s.learning)
+                    on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.learning = on); c.save_settings(); } />
+                "Learn about me from chats and use what it learned"
+            </label>
+            <p class="hint">"You can also say \"save to memory: …\", \"simpan ke memori …\", \"remember that …\" or \"lupakan …\" in any chat. Memory stays on this device."</p>
+            <div class="add-row">
+                <input type="text" placeholder="Add something talkdude should know" prop:value=move || new_note.get()
+                    on:input=move |ev| new_note.set(event_target_value(&ev))
+                    on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Enter" {
+                        let t = new_note.get_untracked();
+                        spawn_local(async move { if bridge::note_add(&t).await.is_ok() { new_note.set(String::new()); reload(); } });
+                    } />
+                <button class="btn-primary" on:click=move |_| {
+                    let t = new_note.get_untracked();
+                    spawn_local(async move { if bridge::note_add(&t).await.is_ok() { new_note.set(String::new()); reload(); } });
+                }>{icons::plus()}<span>"Add"</span></button>
+            </div>
+            <input type="search" class="side-search" placeholder="Search memory" prop:value=move || filter.get() on:input=move |ev| filter.set(event_target_value(&ev)) />
+            <div class="note-list">
+                {move || {
+                    let f = filter.get().to_lowercase();
+                    let list: Vec<_> = notes.get().into_iter().filter(|n| f.is_empty() || n.text.to_lowercase().contains(&f)).collect();
+                    if list.is_empty() {
+                        return view! { <p class="hint">"Nothing saved yet."</p> }.into_any();
+                    }
+                    list.into_iter().map(|n| {
+                        let (id, id2) = (n.id.clone(), n.id.clone());
+                        view! {
+                            <div class="note-row">
+                                <input type="text" prop:value=n.text.clone() aria-label="Memory note"
+                                    on:change=move |ev| { let t = event_target_value(&ev); let id = id.clone(); spawn_local(async move { let _ = bridge::note_update(&id, &t).await; reload(); }); } />
+                                <button class="icon-btn small" aria-label="Delete memory" on:click=move |_| {
+                                    let id = id2.clone();
+                                    spawn_local(async move { let _ = bridge::note_delete(&id).await; reload(); });
+                                }>{icons::trash()}</button>
+                            </div>
+                        }
+                    }).collect_view().into_any()
+                }}
+            </div>
+            <div class="form-actions">
+                <Show when=move || clear_ask.get() fallback=move || view! { <button class="btn" on:click=move |_| clear_ask.set(true)>"Forget everything…"</button> }>
+                    <button class="btn danger" on:click=move |_| { clear_ask.set(false); spawn_local(async move { let _ = bridge::notes_clear().await; reload(); }); }>"Yes, forget everything"</button>
+                    <button class="btn" on:click=move |_| clear_ask.set(false)>"Cancel"</button>
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn Voice() -> impl IntoView {
+    let c = ctx();
+    view! {
+        <div class="form">
+            <label class="radio">
+                <input type="checkbox" prop:checked=move || c.settings.with(|s| s.auto_read)
+                    on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.auto_read = on); c.save_settings(); } />
+                "Read every answer aloud"
+            </label>
+            <label>{move || format!("Speaking speed: {:.1}×", c.settings.with(|s| s.speech_rate))}
+                <input type="range" min="0.5" max="2" step="0.1" prop:value=move || c.settings.with(|s| s.speech_rate).to_string()
+                    on:change=move |ev| { if let Ok(v) = event_target_value(&ev).parse::<f32>() { c.settings.update(|s| s.speech_rate = v); c.save_settings(); } } />
+            </label>
+            <div class="form-actions">
+                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice".into(), "Hi! This is how talkdude sounds. Halo, ini suara talkdude.")>{icons::speaker()}<span>"Test voice"</span></button>
+            </div>
+            <p class="hint">"Uses your device's own voices. Tap the speaker under an answer to read it aloud; tap again to stop."</p>
+        </div>
+    }
+}
+
+#[component]
+fn Data() -> impl IntoView {
+    let c = ctx();
+    let ask = RwSignal::new(false);
+    view! {
+        <div class="form">
+            <p class="hint">"Everything stays on this device: chats in the app's database, keys in the system's key store."</p>
+            <div class="form-actions">
+                <button class="btn" on:click=move |_| {
+                    c.settings.update(|s| s.imported_v1 = false);
+                    spawn_local(async move {
+                        crate::migrate::run(c).await;
+                        c.reload_conversations();
+                        c.reload_providers();
+                        c.reload_characters();
+                    });
+                }>"Import chats from talkdude 1 again"</button>
+            </div>
+            <div class="form-actions">
+                <Show when=move || ask.get() fallback=move || view! { <button class="btn danger" on:click=move |_| ask.set(true)>{icons::trash()}<span>"Delete all chats…"</span></button> }>
+                    <button class="btn danger" on:click=move |_| {
+                        ask.set(false);
+                        spawn_local(async move {
+                            match bridge::conversations_delete_all().await {
+                                Ok(()) => { c.new_chat(); c.reload_conversations(); c.notify("All chats deleted."); }
+                                Err(e) => c.notify(e),
+                            }
+                        });
+                    }>"Yes, delete all chats"</button>
+                    <button class="btn" on:click=move |_| ask.set(false)>"Cancel"</button>
+                </Show>
+            </div>
+            <p class="hint">{concat!("talkdude ", env!("CARGO_PKG_VERSION"), " · GPL-3.0 · github.com/Ariastiadi/talkdude")}</p>
         </div>
     }
 }

@@ -7,7 +7,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
-use talkdude_core::{ChatRequest, Conversation, Message, Provider, StreamEvent};
+use talkdude_core::characters::{Character, Persona};
+use talkdude_core::memory::Note;
+use talkdude_core::{AnswerOptions, Conversation, FileText, Message, Provider, StreamEvent};
 
 #[wasm_bindgen]
 extern "C" {
@@ -40,9 +42,11 @@ pub fn in_app() -> bool {
     js_sys::Reflect::get(&w, &"__TAURI__".into()).map(|v| !v.is_undefined()).unwrap_or(false)
 }
 
+pub const NOT_IN_APP: &str = "This screen only works inside the talkdude app.";
+
 async fn call<T: DeserializeOwned>(cmd: &str, args: JsValue) -> Result<T, String> {
     if !in_app() {
-        return Err("This screen only works inside the talkdude app.".into());
+        return Err(NOT_IN_APP.into());
     }
     let v = tauri_invoke(cmd, args).await.map_err(js_error)?;
     serde_wasm_bindgen::from_value(v).map_err(|e| e.to_string())
@@ -50,7 +54,7 @@ async fn call<T: DeserializeOwned>(cmd: &str, args: JsValue) -> Result<T, String
 
 async fn call0(cmd: &str, args: JsValue) -> Result<(), String> {
     if !in_app() {
-        return Err("This screen only works inside the talkdude app.".into());
+        return Err(NOT_IN_APP.into());
     }
     tauri_invoke(cmd, args).await.map(|_| ()).map_err(js_error)
 }
@@ -63,82 +67,201 @@ macro_rules! args {
     }};
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Default, PartialEq)]
+fn yes() -> bool {
+    true
+}
+fn one() -> f32 {
+    1.0
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub system_prompt: String,
     pub theme: String,
     pub selected_model: String,
+    #[serde(default = "yes")]
+    pub learning: bool,
+    pub web: bool,
+    pub think: bool,
+    pub auto_read: bool,
+    #[serde(default = "one")]
+    pub speech_rate: f32,
+    pub imported_v1: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            system_prompt: String::new(),
+            theme: "system".into(),
+            selected_model: String::new(),
+            learning: true,
+            web: false,
+            think: false,
+            auto_read: false,
+            speech_rate: 1.0,
+            imported_v1: false,
+        }
+    }
+}
+
+#[derive(serde::Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceModelInfo {
+    pub key: String,
+    pub name: String,
+    pub url: String,
+    pub size: u64,
+    pub vision_url: Option<String>,
+    pub vision_size: u64,
+    pub thinks: bool,
+    pub note: String,
+    pub file: String,
+    pub vision_file: Option<String>,
+    pub downloaded: bool,
+    pub vision_downloaded: bool,
+}
+
+#[derive(serde::Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSummary {
+    pub conversations: usize,
+    pub messages: usize,
+    pub providers: usize,
+    pub notes: usize,
+    pub characters: usize,
 }
 
 pub async fn providers() -> Result<Vec<Provider>, String> {
     call("td_providers", args! {}).await
 }
-
 pub async fn provider_save(p: &Provider, api_key: Option<String>) -> Result<Provider, String> {
     call("td_provider_save", args! { "provider": p, "apiKey": api_key }).await
 }
-
 pub async fn provider_delete(id: &str) -> Result<(), String> {
     call0("td_provider_delete", args! { "id": id }).await
 }
-
 pub async fn provider_models(id: &str, free_only: bool) -> Result<Vec<String>, String> {
     call("td_provider_models", args! { "id": id, "freeOnly": free_only }).await
 }
-
 pub async fn settings() -> Result<Settings, String> {
     call("td_settings", args! {}).await
 }
-
 pub async fn settings_save(s: &Settings) -> Result<(), String> {
     call0("td_settings_save", args! { "settings": s }).await
 }
-
-pub async fn conversations() -> Result<Vec<Conversation>, String> {
-    call("td_conversations", args! {}).await
+pub async fn persona() -> Result<Persona, String> {
+    call("td_persona", args! {}).await
 }
-
+pub async fn persona_save(p: &Persona) -> Result<(), String> {
+    call0("td_persona_save", args! { "persona": p }).await
+}
+pub async fn conversations(query: Option<String>) -> Result<Vec<Conversation>, String> {
+    call("td_conversations", args! { "query": query }).await
+}
 pub async fn messages(conversation_id: &str) -> Result<Vec<Message>, String> {
     call("td_messages", args! { "conversationId": conversation_id }).await
 }
-
-pub async fn conversation_create(title: &str, model: &str) -> Result<Conversation, String> {
-    call("td_conversation_create", args! { "title": title, "model": model }).await
+pub async fn conversation_create(title: &str, model: &str, character_id: Option<String>) -> Result<Conversation, String> {
+    call("td_conversation_create", args! { "title": title, "model": model, "characterId": character_id }).await
 }
-
 pub async fn conversation_rename(id: &str, title: &str) -> Result<(), String> {
     call0("td_conversation_rename", args! { "id": id, "title": title }).await
 }
-
 pub async fn conversation_model(id: &str, model: &str) -> Result<(), String> {
     call0("td_conversation_model", args! { "id": id, "model": model }).await
 }
-
+pub async fn conversation_pin(id: &str, pinned: bool) -> Result<(), String> {
+    call0("td_conversation_pin", args! { "id": id, "pinned": pinned }).await
+}
 pub async fn conversation_delete(id: &str) -> Result<(), String> {
     call0("td_conversation_delete", args! { "id": id }).await
 }
-
+pub async fn conversations_delete_all() -> Result<(), String> {
+    call0("td_conversations_delete_all", args! {}).await
+}
 pub async fn message_add(m: &Message) -> Result<Message, String> {
     call("td_message_add", args! { "message": m }).await
 }
-
+pub async fn message_edit(conversation_id: &str, message_id: &str, text: &str) -> Result<(), String> {
+    call0("td_message_edit", args! { "conversationId": conversation_id, "messageId": message_id, "text": text }).await
+}
 pub async fn messages_truncate(conversation_id: &str, message_id: &str) -> Result<(), String> {
     call0("td_messages_truncate", args! { "conversationId": conversation_id, "messageId": message_id }).await
 }
-
 pub async fn chat_stop(conversation_id: &str) -> Result<(), String> {
     call0("td_chat_stop", args! { "conversationId": conversation_id }).await
 }
+pub async fn extract(name: &str, data_b64: &str) -> Result<FileText, String> {
+    call("td_extract", args! { "name": name, "data": data_b64 }).await
+}
+pub async fn notes() -> Result<Vec<Note>, String> {
+    call("td_notes", args! {}).await
+}
+pub async fn note_add(text: &str) -> Result<(), String> {
+    call0("td_note_add", args! { "text": text }).await
+}
+pub async fn note_update(id: &str, text: &str) -> Result<(), String> {
+    call0("td_note_update", args! { "id": id, "text": text }).await
+}
+pub async fn note_delete(id: &str) -> Result<(), String> {
+    call0("td_note_delete", args! { "id": id }).await
+}
+pub async fn notes_clear() -> Result<(), String> {
+    call0("td_notes_clear", args! {}).await
+}
+pub async fn characters() -> Result<Vec<Character>, String> {
+    call("td_characters", args! {}).await
+}
+pub async fn character_save(c: &Character) -> Result<Character, String> {
+    call("td_character_save", args! { "character": c }).await
+}
+pub async fn character_delete(id: &str) -> Result<(), String> {
+    call0("td_character_delete", args! { "id": id }).await
+}
+pub async fn device_models() -> Result<Vec<DeviceModelInfo>, String> {
+    call("td_device_models", args! {}).await
+}
+pub async fn device_delete(file: &str) -> Result<(), String> {
+    call0("llm_delete", args! { "file": file }).await
+}
+pub async fn device_cancel(file: &str) -> Result<(), String> {
+    call0("llm_cancel_download", args! { "file": file }).await
+}
+pub async fn import_v1(data: &serde_json::Value) -> Result<ImportSummary, String> {
+    call("td_import_v1", args! { "data": data }).await
+}
 
-/// Streams an answer: `on_event` gets every piece; returns the saved reply.
+/// Downloads a model file; `on_progress` gets the bytes written so far.
+pub async fn device_download(url: &str, file: &str, on_progress: impl FnMut(u64) + 'static) -> Result<(), String> {
+    if !in_app() {
+        return Err(NOT_IN_APP.into());
+    }
+    let mut on_progress = on_progress;
+    let cb = Closure::<dyn FnMut(JsValue)>::new(move |v: JsValue| {
+        if let Some(n) = v.as_f64() {
+            on_progress(n as u64);
+        }
+    });
+    let ch = TauriChannel::new();
+    ch.set_onmessage(cb.as_ref().unchecked_ref());
+    let a = args! { "url": url, "file": file };
+    let _ = js_sys::Reflect::set(&a, &"onProgress".into(), &ch);
+    let r = tauri_invoke("llm_download", a).await;
+    cb.forget();
+    r.map(|_| ()).map_err(js_error)
+}
+
+/// Writes an answer: `on_event` gets every piece; returns the saved reply.
 pub async fn chat(
     conversation_id: &str,
-    request: &ChatRequest,
+    options: &AnswerOptions,
+    now: &str,
     on_event: impl FnMut(StreamEvent) + 'static,
 ) -> Result<Option<Message>, String> {
     if !in_app() {
-        return Err("This screen only works inside the talkdude app.".into());
+        return Err(NOT_IN_APP.into());
     }
     let mut on_event = on_event;
     let cb = Closure::<dyn FnMut(JsValue)>::new(move |v: JsValue| {
@@ -148,7 +271,7 @@ pub async fn chat(
     });
     let ch = TauriChannel::new();
     ch.set_onmessage(cb.as_ref().unchecked_ref());
-    let a = args! { "conversationId": conversation_id, "request": request };
+    let a = args! { "conversationId": conversation_id, "options": options, "now": now };
     let _ = js_sys::Reflect::set(&a, &"onEvent".into(), &ch);
     let r = tauri_invoke("td_chat", a).await;
     // The channel may still deliver a last event after the command returns, so the

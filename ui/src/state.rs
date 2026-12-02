@@ -1,13 +1,19 @@
 //! App state and the actions that change it.
 
+use std::collections::HashMap;
+
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use talkdude_core::characters::{Character, Persona};
+use talkdude_core::device::DEVICE_PROVIDER_ID;
+use talkdude_core::web::Source;
 use talkdude_core::{
-    make_model_id, split_model_id, title_from, ChatRequest, Conversation, Message, Provider, Role, StreamEvent, Turn,
+    make_model_id, split_model_id, title_from, AnswerOptions, Conversation, FileText, Image, Message, Provider, Role,
+    StreamEvent,
 };
 
-use crate::bridge::{self, Settings};
+use crate::bridge::{self, DeviceModelInfo, Settings};
 
 /// The answer being written right now.
 #[derive(Clone, Default, PartialEq)]
@@ -16,22 +22,53 @@ pub struct Live {
     pub run: u64,
     pub text: String,
     pub thinking: String,
+    pub status: Option<String>,
     pub notice: Option<String>,
     pub error: Option<String>,
+    pub sources: Vec<Source>,
+}
+
+/// Something attached to the message being written.
+#[derive(Clone, PartialEq)]
+pub enum Attachment {
+    Reading(String),
+    Picture(String, Image),
+    File(FileText),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SettingsTab {
+    Providers,
+    Device,
+    Persona,
+    Memory,
+    Voice,
+    Appearance,
+    Data,
 }
 
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub providers: RwSignal<Vec<Provider>>,
+    pub device: RwSignal<Vec<DeviceModelInfo>>,
     pub settings: RwSignal<Settings>,
+    pub persona: RwSignal<Persona>,
+    pub characters: RwSignal<Vec<Character>>,
     pub conversations: RwSignal<Vec<Conversation>>,
+    pub search: RwSignal<String>,
     pub current: RwSignal<Option<String>>,
     pub messages: RwSignal<Vec<Message>>,
     pub live: RwSignal<Option<Live>>,
+    pub attachments: RwSignal<Vec<Attachment>>,
+    pub downloads: RwSignal<HashMap<String, f64>>,
     pub settings_open: RwSignal<bool>,
+    pub settings_tab: RwSignal<SettingsTab>,
+    pub characters_open: RwSignal<bool>,
     pub sidebar_open: RwSignal<bool>,
     pub toast: RwSignal<Option<String>>,
     pub loaded: RwSignal<bool>,
+    pub speaking: RwSignal<Option<String>>,
+    pub editing: RwSignal<Option<String>>,
     run_counter: RwSignal<u64>,
 }
 
@@ -39,19 +76,34 @@ pub fn ctx() -> Ctx {
     expect_context::<Ctx>()
 }
 
+fn now_text() -> String {
+    let d = js_sys::Date::new_0();
+    d.to_locale_string("en-GB", &js_sys::Object::new()).as_string().unwrap_or_default()
+}
+
 impl Ctx {
     pub fn new() -> Ctx {
         Ctx {
             providers: RwSignal::new(vec![]),
-            settings: RwSignal::new(Settings { theme: "system".into(), ..Default::default() }),
+            device: RwSignal::new(vec![]),
+            settings: RwSignal::new(Settings::default()),
+            persona: RwSignal::new(Persona::default()),
+            characters: RwSignal::new(vec![]),
             conversations: RwSignal::new(vec![]),
+            search: RwSignal::new(String::new()),
             current: RwSignal::new(None),
             messages: RwSignal::new(vec![]),
             live: RwSignal::new(None),
+            attachments: RwSignal::new(vec![]),
+            downloads: RwSignal::new(HashMap::new()),
             settings_open: RwSignal::new(false),
+            settings_tab: RwSignal::new(SettingsTab::Providers),
+            characters_open: RwSignal::new(false),
             sidebar_open: RwSignal::new(false),
             toast: RwSignal::new(None),
             loaded: RwSignal::new(false),
+            speaking: RwSignal::new(None),
+            editing: RwSignal::new(None),
             run_counter: RwSignal::new(0),
         }
     }
@@ -66,8 +118,14 @@ impl Ctx {
                     toast.set(None);
                 }
             },
-            std::time::Duration::from_millis(4000),
+            std::time::Duration::from_millis(4500),
         );
+    }
+
+    pub fn open_settings(&self, tab: SettingsTab) {
+        self.settings_tab.set(tab);
+        self.settings_open.set(true);
+        self.sidebar_open.set(false);
     }
 
     pub fn load(self) {
@@ -76,15 +134,35 @@ impl Ctx {
                 Ok(s) => self.settings.set(s),
                 Err(e) => self.notify(e),
             }
+            if !self.settings.with_untracked(|s| s.imported_v1) {
+                crate::migrate::run(self).await;
+            }
             if let Ok(p) = bridge::providers().await {
                 self.providers.set(p);
             }
-            if let Ok(c) = bridge::conversations().await {
-                self.conversations.set(c);
+            if let Ok(d) = bridge::device_models().await {
+                self.device.set(d);
             }
+            if let Ok(p) = bridge::persona().await {
+                self.persona.set(p);
+            }
+            if let Ok(c) = bridge::characters().await {
+                self.characters.set(c);
+            }
+            self.reload_conversations();
             self.loaded.set(true);
             self.fix_selected_model();
             bridge::show_window().await;
+        });
+    }
+
+    pub fn reload_conversations(self) {
+        let q = self.search.get_untracked();
+        spawn_local(async move {
+            let q = if q.trim().is_empty() { None } else { Some(q) };
+            if let Ok(c) = bridge::conversations(q).await {
+                self.conversations.set(c);
+            }
         });
     }
 
@@ -92,25 +170,51 @@ impl Ctx {
         spawn_local(async move {
             if let Ok(p) = bridge::providers().await {
                 self.providers.set(p);
-                self.fix_selected_model();
+            }
+            if let Ok(d) = bridge::device_models().await {
+                self.device.set(d);
+            }
+            self.fix_selected_model();
+        });
+    }
+
+    pub fn reload_characters(self) {
+        spawn_local(async move {
+            if let Ok(c) = bridge::characters().await {
+                self.characters.set(c);
             }
         });
     }
 
-    /// Every model the user can pick: (composite id, label, provider name).
+    /// Every model the user can pick: (composite id, label, group).
     pub fn model_choices(&self) -> Vec<(String, String, String)> {
-        self.providers.with(|ps| {
+        let mut out: Vec<(String, String, String)> = self.device.with(|d| {
+            d.iter()
+                .filter(|m| m.downloaded)
+                .map(|m| (make_model_id(DEVICE_PROVIDER_ID, &m.key), m.name.clone(), "On this device".to_string()))
+                .collect()
+        });
+        out.extend(self.providers.with(|ps| {
             ps.iter()
                 .flat_map(|p| p.models.iter().map(move |m| (make_model_id(&p.id, m), m.clone(), p.name.clone())))
-                .collect()
-        })
+                .collect::<Vec<_>>()
+        }));
+        out
     }
 
     pub fn model_exists(&self, id: &str) -> bool {
         self.model_choices().iter().any(|(m, _, _)| m == id)
     }
 
-    /// If the saved model no longer exists, fall back to the first one available.
+    /// True when the chosen model is an on-device model that thinks first.
+    pub fn model_thinks(&self) -> bool {
+        let sel = self.settings.with(|s| s.selected_model.clone());
+        match split_model_id(&sel) {
+            Some((DEVICE_PROVIDER_ID, key)) => self.device.with(|d| d.iter().any(|m| m.key == key && m.thinks)),
+            _ => false,
+        }
+    }
+
     fn fix_selected_model(&self) {
         let sel = self.settings.with_untracked(|s| s.selected_model.clone());
         if !self.model_exists(&sel) {
@@ -144,14 +248,27 @@ impl Ctx {
         }
     }
 
+    pub fn current_conversation(&self) -> Option<Conversation> {
+        let id = self.current.get()?;
+        self.conversations.with(|cs| cs.iter().find(|c| c.id == id).cloned())
+    }
+
+    pub fn character_of(&self, id: &str) -> Option<Character> {
+        self.characters.with(|cs| cs.iter().find(|c| c.id == id).cloned())
+    }
+
     pub fn new_chat(self) {
         self.current.set(None);
         self.messages.set(vec![]);
+        self.editing.set(None);
         self.sidebar_open.set(false);
+        self.characters_open.set(false);
     }
 
     pub fn open(self, id: String) {
         self.sidebar_open.set(false);
+        self.characters_open.set(false);
+        self.editing.set(None);
         if self.current.get_untracked().as_deref() == Some(id.as_str()) {
             return;
         }
@@ -164,10 +281,30 @@ impl Ctx {
                 self.settings.update(|s| s.selected_model = model);
             }
         }
+        self.reload_messages(id);
+    }
+
+    fn reload_messages(self, id: String) {
         spawn_local(async move {
             match bridge::messages(&id).await {
                 Ok(m) if self.current.get_untracked().as_deref() == Some(id.as_str()) => self.messages.set(m),
                 Ok(_) => {}
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
+    /// Starts a chat with a character (its greeting comes first).
+    pub fn start_character(self, character_id: String) {
+        let model = self.settings.with_untracked(|s| s.selected_model.clone());
+        spawn_local(async move {
+            match bridge::conversation_create("", &model, Some(character_id)).await {
+                Ok(c) => {
+                    let id = c.id.clone();
+                    self.conversations.update(|cs| cs.insert(0, c));
+                    self.current.set(None);
+                    self.open(id);
+                }
                 Err(e) => self.notify(e),
             }
         });
@@ -190,29 +327,60 @@ impl Ctx {
         });
     }
 
+    pub fn toggle_pin(self, id: String) {
+        let pinned = self.conversations.with_untracked(|cs| cs.iter().find(|c| c.id == id).map(|c| c.pinned).unwrap_or(false));
+        spawn_local(async move {
+            if bridge::conversation_pin(&id, !pinned).await.is_ok() {
+                self.reload_conversations();
+            }
+        });
+    }
+
+    pub fn rename(self, id: String, title: String) {
+        spawn_local(async move {
+            if bridge::conversation_rename(&id, &title).await.is_ok() {
+                self.reload_conversations();
+            }
+        });
+    }
+
     pub fn busy(&self) -> bool {
         self.live.with(|l| l.is_some())
+    }
+
+    fn ready_model(&self) -> Option<String> {
+        let model = self.settings.with_untracked(|s| s.selected_model.clone());
+        if self.model_exists(&model) {
+            Some(model)
+        } else {
+            self.notify("Add an AI provider or download an on-device model first.");
+            self.open_settings(SettingsTab::Providers);
+            None
+        }
     }
 
     /// Sends a message in the current conversation (creating one if needed).
     pub fn send(self, text: String) {
         let text = text.trim().to_string();
-        if text.is_empty() || self.busy() {
+        let atts = self.attachments.get_untracked();
+        if atts.iter().any(|a| matches!(a, Attachment::Reading(_))) {
+            self.notify("Still reading the attached file…");
             return;
         }
-        let model = self.settings.with_untracked(|s| s.selected_model.clone());
-        if !self.model_exists(&model) {
-            self.notify("Add an AI provider and pick a model first.");
-            self.settings_open.set(true);
+        if (text.is_empty() && atts.is_empty()) || self.busy() {
             return;
         }
-        // Mark busy straight away so a double tap can't send twice.
+        let Some(model) = self.ready_model() else { return };
+        let images: Vec<Image> = atts.iter().filter_map(|a| if let Attachment::Picture(_, i) = a { Some(i.clone()) } else { None }).collect();
+        let files: Vec<FileText> = atts.iter().filter_map(|a| if let Attachment::File(f) = a { Some(f.clone()) } else { None }).collect();
+        self.attachments.set(vec![]);
         let run = self.next_run();
         self.live.set(Some(Live { run, ..Default::default() }));
         spawn_local(async move {
+            let title_src = if text.is_empty() { files.first().map(|f| f.name.clone()).unwrap_or_else(|| "Picture".into()) } else { text.clone() };
             let cid = match self.current.get_untracked() {
                 Some(c) => c,
-                None => match bridge::conversation_create(&title_from(&text), &model).await {
+                None => match bridge::conversation_create(&title_from(&title_src), &model, None).await {
                     Ok(c) => {
                         let id = c.id.clone();
                         self.conversations.update(|cs| cs.insert(0, c));
@@ -227,16 +395,18 @@ impl Ctx {
                     }
                 },
             };
-            let first = self.messages.with_untracked(|m| m.is_empty());
+            let first_user = self.messages.with_untracked(|m| !m.iter().any(|x| x.role == Role::User));
             let user = Message {
                 id: String::new(),
                 conversation_id: cid.clone(),
                 role: Role::User,
                 text: text.clone(),
                 thinking: String::new(),
-                images: vec![],
+                images,
                 error: None,
                 created: 0,
+                files,
+                sources: vec![],
             };
             match bridge::message_add(&user).await {
                 Ok(m) => self.messages.update(|ms| ms.push(m)),
@@ -246,12 +416,12 @@ impl Ctx {
                     return;
                 }
             }
-            if first {
-                let title = title_from(&text);
+            if first_user {
                 let needs = self.conversations.with_untracked(|cs| {
-                    cs.iter().any(|c| c.id == cid && (c.title == "New chat" || c.title.is_empty()))
+                    cs.iter().any(|c| c.id == cid && c.character_id.is_none() && (c.title == "New chat" || c.title.is_empty()))
                 });
                 if needs {
+                    let title = title_from(&title_src);
                     let _ = bridge::conversation_rename(&cid, &title).await;
                     self.conversations.update(|cs| {
                         if let Some(c) = cs.iter_mut().find(|c| c.id == cid) {
@@ -265,7 +435,7 @@ impl Ctx {
         });
     }
 
-    /// Writes the answer again: drops the last reply and asks once more.
+    /// Writes the last answer again.
     pub fn regenerate(self) {
         if self.busy() {
             return;
@@ -273,26 +443,54 @@ impl Ctx {
         let Some(cid) = self.current.get_untracked() else { return };
         let last = self.messages.with_untracked(|m| m.last().cloned());
         let Some(last) = last.filter(|m| m.role == Role::Model) else { return };
-        let model = self.settings.with_untracked(|s| s.selected_model.clone());
-        if !self.model_exists(&model) {
-            self.settings_open.set(true);
-            return;
-        }
+        let Some(model) = self.ready_model() else { return };
         let run = self.next_run();
         self.live.set(Some(Live { run, ..Default::default() }));
         spawn_local(async move {
-            if let Err(e) = bridge::messages_truncate(&cid, &last.id).await {
-                self.live.set(None);
-                self.notify(e);
-                return;
+            if !last.id.starts_with("local-") {
+                if let Err(e) = bridge::messages_truncate(&cid, &last.id).await {
+                    self.live.set(None);
+                    self.notify(e);
+                    return;
+                }
             }
             self.messages.update(|ms| ms.retain(|m| m.id != last.id));
             self.answer(cid, model, run).await;
         });
     }
 
+    /// Changes a sent message; everything after it is written again.
+    pub fn edit(self, message_id: String, text: String) {
+        let text = text.trim().to_string();
+        self.editing.set(None);
+        if text.is_empty() || self.busy() {
+            return;
+        }
+        let Some(cid) = self.current.get_untracked() else { return };
+        let Some(model) = self.ready_model() else { return };
+        let run = self.next_run();
+        self.live.set(Some(Live { run, ..Default::default() }));
+        spawn_local(async move {
+            if let Err(e) = bridge::message_edit(&cid, &message_id, &text).await {
+                self.live.set(None);
+                self.notify(e);
+                return;
+            }
+            self.messages.update(|ms| {
+                if let Some(i) = ms.iter().position(|m| m.id == message_id) {
+                    ms[i].text = text.clone();
+                    ms.truncate(i + 1);
+                }
+            });
+            self.answer(cid, model, run).await;
+        });
+    }
+
     pub fn stop(self) {
         if let Some(l) = self.live.get_untracked() {
+            if l.conversation_id.is_empty() {
+                return;
+            }
             spawn_local(async move {
                 let _ = bridge::chat_stop(&l.conversation_id).await;
             });
@@ -309,43 +507,41 @@ impl Ctx {
             if let Some(i) = cs.iter().position(|c| c.id == cid) {
                 let mut c = cs.remove(i);
                 c.updated = js_sys::Date::now() as i64;
-                cs.insert(0, c);
+                let at = if c.pinned { 0 } else { cs.iter().position(|x| !x.pinned).unwrap_or(cs.len()) };
+                cs.insert(at, c);
             }
         });
     }
 
     async fn answer(self, cid: String, model: String, run: u64) {
-        let (provider_id, model_name) = match split_model_id(&model) {
-            Some((p, m)) => (p.to_string(), m.to_string()),
-            None => {
-                self.live.set(None);
-                return;
-            }
-        };
-        let turns: Vec<Turn> = self.messages.with_untracked(|ms| {
-            ms.iter()
-                .filter(|m| !m.text.is_empty() || !m.images.is_empty())
-                .map(|m| Turn { role: m.role, text: m.text.clone(), images: m.images.clone() })
-                .collect()
-        });
-        let request = ChatRequest {
-            provider_id,
-            model: model_name,
-            system: self.settings.with_untracked(|s| s.system_prompt.clone()),
-            turns,
-            max_tokens: None,
+        let options = AnswerOptions {
+            model,
+            web: self.settings.with_untracked(|s| s.web),
+            think: self.settings.with_untracked(|s| s.think),
         };
         self.live.set(Some(Live { conversation_id: cid.clone(), run, ..Default::default() }));
         let live = self.live;
-        let result = bridge::chat(&cid, &request, move |ev| {
+        let me = self;
+        let result = bridge::chat(&cid, &options, &now_text(), move |ev| {
+            if let StreamEvent::Memory(m) = &ev {
+                me.notify(m.clone());
+            }
             live.update(|l| {
                 let Some(l) = l.as_mut().filter(|l| l.run == run) else { return };
                 match ev {
-                    StreamEvent::Text(t) => l.text.push_str(&t),
-                    StreamEvent::Thinking(t) => l.thinking.push_str(&t),
+                    StreamEvent::Text(t) => {
+                        l.status = None;
+                        l.text.push_str(&t)
+                    }
+                    StreamEvent::Thinking(t) => {
+                        l.status = None;
+                        l.thinking.push_str(&t)
+                    }
+                    StreamEvent::Status(s) => l.status = Some(s),
                     StreamEvent::Notice(n) => l.notice = Some(n),
                     StreamEvent::Error(e) => l.error = Some(e),
-                    StreamEvent::Usage(_) | StreamEvent::Done => {}
+                    StreamEvent::Sources(s) => l.sources = s,
+                    StreamEvent::Memory(_) | StreamEvent::Usage(_) | StreamEvent::Done => {}
                 }
             });
         })
@@ -353,14 +549,17 @@ impl Ctx {
         let still_here = self.current.get_untracked().as_deref() == Some(cid.as_str());
         match result {
             Ok(Some(m)) => {
+                let auto = self.settings.with_untracked(|s| s.auto_read) && m.error.is_none() && !m.text.is_empty();
                 if still_here {
-                    self.messages.update(|ms| ms.push(m));
+                    self.messages.update(|ms| ms.push(m.clone()));
+                    if auto {
+                        crate::speech::speak(self, m.id.clone(), &m.text);
+                    }
                 }
                 self.bump(&cid);
             }
             Ok(None) => {}
             Err(e) => {
-                // The backend could not even start (e.g. no key): show it on the screen.
                 if still_here {
                     self.messages.update(|ms| {
                         ms.push(Message {
@@ -372,6 +571,8 @@ impl Ctx {
                             images: vec![],
                             error: Some(e),
                             created: 0,
+                            files: vec![],
+                            sources: vec![],
                         })
                     });
                 }
@@ -380,5 +581,36 @@ impl Ctx {
         if self.live.with_untracked(|l| l.as_ref().map(|l| l.run == run).unwrap_or(false)) {
             self.live.set(None);
         }
+    }
+
+    /// Downloads an on-device model (and its picture support when asked).
+    pub fn download(self, file: String, url: String, size: u64) {
+        if self.downloads.with_untracked(|d| d.contains_key(&file)) {
+            return;
+        }
+        self.downloads.update(|d| {
+            d.insert(file.clone(), 0.0);
+        });
+        let downloads = self.downloads;
+        let f2 = file.clone();
+        spawn_local(async move {
+            let r = bridge::device_download(&url, &file, move |n| {
+                downloads.update(|d| {
+                    if let Some(p) = d.get_mut(&f2) {
+                        *p = (n as f64 / size.max(1) as f64).min(1.0);
+                    }
+                });
+            })
+            .await;
+            self.downloads.update(|d| {
+                d.remove(&file);
+            });
+            match r {
+                Ok(()) => self.notify("Download finished."),
+                Err(e) if e.to_lowercase().contains("cancel") => {}
+                Err(e) => self.notify(format!("Download failed: {e}")),
+            }
+            self.reload_providers();
+        });
     }
 }

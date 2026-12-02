@@ -23,3 +23,13 @@ pub fn copy() -> impl IntoView { icon("M9 9h11v11H9zM5 15H4V4h11v1") }
 pub fn redo() -> impl IntoView { icon("M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5") }
 pub fn close() -> impl IntoView { icon("M6 6l12 12M18 6L6 18") }
 pub fn key() -> impl IntoView { icon("M15 7a4 4 0 1 1-3.9 5H3v3h3v3h3v-3h2.1A4 4 0 0 1 15 7z") }
+pub fn people() -> impl IntoView { icon("M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M16 3.5a4 4 0 0 1 0 7.5M22 21v-1a6 6 0 0 0-4-5.6") }
+pub fn pin() -> impl IntoView { icon("M9 4h6l-1 6 4 4H6l4-4zM12 14v7") }
+pub fn pencil() -> impl IntoView { icon("M4 20h4L19 9l-4-4L4 16zM14 6l4 4") }
+pub fn doc() -> impl IntoView { icon("M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6") }
+pub fn speaker() -> impl IntoView { icon("M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11") }
+pub fn clip() -> impl IntoView { icon("M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7") }
+pub fn globe() -> impl IntoView { icon("M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18") }
+pub fn bulb() -> impl IntoView { icon("M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.7 1 1.5 1 2.5h6c0-1 .2-1.8 1-2.5A6 6 0 0 0 12 3z") }
+pub fn chip() -> impl IntoView { icon("M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4") }
+pub fn download() -> impl IntoView { icon("M12 4v11M7 10l5 5 5-5M5 20h14") }
