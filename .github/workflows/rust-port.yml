@@ -102,4 +102,4 @@ jobs:
         run: mkdir -p dist
 
       - name: Backend tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib app::
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib "app::"
