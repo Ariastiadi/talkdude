@@ -1,6 +1,6 @@
 [package]
 name = "talkdude"
-version = "2.0.1"
+version = "2.0.2"
 description = "talkdude - multi-provider AI chat companion"
 authors = ["Ariastiadi", "iamlooper (original Lumi AI)"]
 edition = "2021"
@@ -47,6 +47,9 @@ uuid = { version = "1", features = ["v4"] }
 # API keys in the system credential store (Credential Manager / Keychain).
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 keyring = { version = "3.6", features = ["windows-native", "apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Uses MediaStore API for public directory writes -- required because std::fs
