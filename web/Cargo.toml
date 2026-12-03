@@ -1,6 +1,6 @@
 [package]
 name = "talkdude-web"
-version = "2.0.2"
+version = "2.0.3"
 description = "talkdude for Microsoft Edge: the app backend running in a worker (WebAssembly)"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -40,7 +40,23 @@ web-sys = { version = "0.3", features = [
 
 # Fast on-device AI and Whisper matter more than file size here.
 [profile.release]
-opt-level = 3
+# Smallest code for everything except the AI engine below (speed matters there).
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[profile.release.package.candle-core]
+opt-level = 3
+[profile.release.package.candle-nn]
+opt-level = 3
+[profile.release.package.candle-transformers]
+opt-level = 3
+[profile.release.package.gemm]
+opt-level = 3
+[profile.release.package.gemm-common]
+opt-level = 3
+[profile.release.package.gemm-f32]
+opt-level = 3
+[profile.release.package.gemm-f16]
+opt-level = 3
