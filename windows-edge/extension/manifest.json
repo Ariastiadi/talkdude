@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "talkdude",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "talkdude for Microsoft Edge. Chats, memory, characters and on-device AI stay on this computer.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuAq1O8LbWorAaM1iUc7cPXjNZhwiQ0QJuhWTi9P8UDIiSc+rMM+NS+u1C/xZXHVj6jL/HTanynEPiOctpaKxsaqZ8pnU6cG+S0hBiMPncLsY2a8NwlBOfkQGQdyMc97WRr/BRjgFSw9HYxd/cmZBPF3PLWdU/R7MO7HOLFaam3e2015krdPZb4UyMK+TcYkUDhzpUDcO6fZz16LFv/WY9KjVX2q4tUTtO8ffO9vVO6kCdWtpctmIyMmIfLLC0I6TvvaZQQ5pD3Uig+k+Jo/gxFx7VWFRdW67ssTutOVtSsio1Cmf1A6YbueyDgnEFL9DcrC4A6Trwsv10NLTXFlVqwIDAQAB",
   "icons": { "128": "icon.png" },
