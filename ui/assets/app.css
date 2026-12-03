@@ -495,3 +495,6 @@ label:has(> .hidden-input:focus-visible) { outline: 2px solid var(--md-sys-color
 .fatal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; text-align: center; background: var(--md-sys-color-surface); }
 .fatal-box { max-width: 420px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
 .fatal-box h2 { margin: 0; font-family: var(--td-dot-font); }
+
+.discard-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 16px; background: var(--md-sys-color-surface-container-high); }
+.discard-ask span { flex: 1 1 100%; }
