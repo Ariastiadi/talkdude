@@ -1,0 +1,1 @@
+Smaller again: the app is about 1.7 MB smaller because the Run button now uses the phone's own JavaScript engine in a closed-off worker (endless code is stopped after 8 seconds). The Linux version runs on Ubuntu 24.04 and other current systems again.
