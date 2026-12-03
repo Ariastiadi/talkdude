@@ -61,7 +61,7 @@ pub fn td_transcribe_stop() {
 }
 
 /// Frees the voice model's memory (when it is removed).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_stt_unload() {
     if let Ok(mut g) = LOADED.lock() {
         *g = None;

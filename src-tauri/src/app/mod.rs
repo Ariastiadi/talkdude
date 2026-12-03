@@ -91,18 +91,18 @@ impl Host for TauriHost {
 
 // === Providers ===
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_providers(state: State<'_, AppState>) -> Result<Vec<Provider>, String> {
     state.providers()
 }
 
 /// Saves a provider. `api_key`: None keeps the saved key, "" removes it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_provider_save(state: State<'_, AppState>, provider: Provider, api_key: Option<String>) -> Result<Provider, String> {
     state.provider_save(provider, api_key)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_provider_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.provider_delete(&id)
 }
@@ -136,12 +136,12 @@ pub fn td_persona_save(state: State<'_, AppState>, persona: Persona) -> Result<(
 
 // === Conversations ===
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_conversations(state: State<'_, AppState>, query: Option<String>) -> Result<Vec<Conversation>, String> {
     state.conversations(query)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_messages(state: State<'_, AppState>, conversation_id: String) -> Result<Vec<Message>, String> {
     state.messages(&conversation_id)
 }
@@ -277,7 +277,7 @@ pub fn td_character_delete(state: State<'_, AppState>, id: String) -> Result<(),
     state.character_delete(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_character_import(state: State<'_, AppState>, name: String, data: String, avatar: Option<String>) -> Result<Character, String> {
     state.character_import(&name, &data, avatar)
 }
@@ -304,7 +304,7 @@ pub async fn td_backup(state: State<'_, AppState>) -> Result<String, String> {
     state.backup().await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_restore(state: State<'_, AppState>, data: String) -> Result<RestoreSummary, String> {
     state.restore(&data)
 }
@@ -318,7 +318,7 @@ pub fn td_device_models(state: State<'_, AppState>) -> Vec<DeviceModelInfo> {
 
 // === Moving over from talkdude 1.x ===
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn td_import_v1(state: State<'_, AppState>, data: serde_json::Value) -> Result<ImportSummary, String> {
     state.import_v1(data)
 }

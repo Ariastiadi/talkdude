@@ -71,6 +71,8 @@ impl Secrets {
                     }
                     return Ok(());
                 }
+                // The new key goes to the file; an older one in the store would hide it.
+                let _ = e.delete_credential();
             }
         }
         if key.is_empty() {

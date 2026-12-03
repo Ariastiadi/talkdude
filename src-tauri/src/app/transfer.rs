@@ -25,8 +25,11 @@ pub async fn save_file(app: &AppHandle, name: &str, bytes: Vec<u8>, mime: &str) 
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (app, mime);
-        let dir = dirs_download().ok_or("No Downloads folder found.")?;
+        use tauri::Manager;
+        let _ = mime;
+        // The real Downloads folder (it may have moved, e.g. to OneDrive, or have a translated name).
+        let dir = app.path().download_dir().ok().or_else(dirs_download).ok_or("No Downloads folder found.")?;
+        let name = &safe_windows_name(name);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let (stem, ext) = match name.rsplit_once('.') {
             Some((s, e)) => (s.to_string(), format!(".{e}")),
@@ -47,4 +50,13 @@ pub async fn save_file(app: &AppHandle, name: &str, bytes: Vec<u8>, mime: &str) 
 fn dirs_download() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from)?;
     Some(home.join("Downloads"))
+}
+
+/// Windows refuses names like "CON.md" or "nul.json" (they are devices).
+#[cfg(not(target_os = "android"))]
+fn safe_windows_name(name: &str) -> String {
+    let stem = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+    if reserved { format!("talkdude-{name}") } else { name.to_string() }
 }

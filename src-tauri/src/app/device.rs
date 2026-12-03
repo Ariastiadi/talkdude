@@ -56,11 +56,19 @@ pub async fn run(app: &AppHandle, phone: bool, job: DeviceJob, mut cancel: watch
     let loaded = info["loaded"].as_str().map(String::from);
     let has_eyes = info["vision"].as_bool().unwrap_or(false);
     let want_eyes = eyes.is_some();
-    if loaded.as_deref() != Some(m.file()) || has_eyes != want_eyes {
+    // A model that can see stays loaded for text too (it's the same model); it is only
+    // loaded again for a different model, or when a picture needs eyes it doesn't have yet.
+    let eyes_failed = EYES_FAILED.lock().map(|f| f.contains(m.file())).unwrap_or(false);
+    let need_eyes = want_eyes && !has_eyes && !eyes_failed;
+    if loaded.as_deref() != Some(m.file()) || need_eyes {
         push(StreamEvent::Status(format!("Loading {}… (first time can take a moment)", m.name)));
         match crate::llm::llm_load(app.clone(), m.file().to_string(), Some(n_ctx), eyes.clone()).await {
             Ok(seeing) => {
                 if want_eyes && !seeing {
+                    // Don't try (and reload the whole model) again for every picture.
+                    if let Ok(mut f) = EYES_FAILED.lock() {
+                        f.insert(m.file().to_string());
+                    }
                     push(StreamEvent::Notice("Picture support couldn't be loaded on this device, so pictures are left out.".into()));
                 }
             }
@@ -73,6 +81,12 @@ pub async fn run(app: &AppHandle, phone: bool, job: DeviceJob, mut cancel: watch
     if *cancel.borrow() {
         return;
     }
+    // Pictures only go to a model that has its eyes loaded right now.
+    let seeing = crate::llm::llm_info()["vision"].as_bool().unwrap_or(false);
+    if want_eyes && !seeing && eyes_failed {
+        push(StreamEvent::Notice("Picture support couldn't be loaded on this device, so pictures are left out.".into()));
+    }
+    let want_eyes = want_eyes && seeing;
     let msgs: Vec<crate::llm_core::ChatMessage> = device_messages(&system, &turns, n_ctx, max_out, want_eyes)
         .into_iter()
         .map(|x| crate::llm_core::ChatMessage { role: x.role, content: x.content })
@@ -143,3 +157,7 @@ pub async fn run(app: &AppHandle, phone: bool, job: DeviceJob, mut cancel: watch
 fn rand_small() -> u64 {
     uuid::Uuid::new_v4().as_u128() as u64
 }
+
+/// Models whose picture support failed to load on this device (this session).
+static EYES_FAILED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
