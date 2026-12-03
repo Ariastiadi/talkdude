@@ -862,7 +862,7 @@ fn Composer() -> impl IntoView {
                 <textarea
                     node_ref=area
                     rows="1"
-                    placeholder="Message talkdude"
+                    placeholder="Message"
                     aria-label="Message"
                     prop:value=move || text.get()
                     on:input=move |ev| { text.set(event_target_value(&ev)); resize(); }
