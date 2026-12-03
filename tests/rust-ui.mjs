@@ -4,13 +4,25 @@ import { chromium } from "playwright";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 
 const dist = path.resolve(process.argv[2] || "ui/dist");
 const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".css": "text/css", ".svg": "image/svg+xml" };
+// The app's Content Security Policy (as Tauri sends it, with its inline start script
+// allowed by hash), so the test catches anything the real app would block.
+const conf = JSON.parse(fs.readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+const cspDirectives = { ...conf.app.security.csp };
+const html = fs.existsSync(path.join(dist, "index.html")) ? fs.readFileSync(path.join(dist, "index.html"), "utf8") : "";
+for (const m of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) {
+  if (m[1].trim()) cspDirectives["script-src"] += ` 'sha256-${crypto.createHash("sha256").update(m[1]).digest("base64")}'`;
+}
+const csp = Object.entries(cspDirectives).map(([k, v]) => `${k} ${v}`).join("; ");
 const server = http.createServer((req, res) => {
   const p = path.join(dist, decodeURIComponent(new URL(req.url, "http://x").pathname));
   const file = fs.existsSync(p) && fs.statSync(p).isFile() ? p : path.join(dist, "index.html");
-  res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream" });
+  const headers = { "content-type": types[path.extname(file)] || "application/octet-stream" };
+  if (file.endsWith("index.html")) headers["content-security-policy"] = csp;
+  res.writeHead(200, headers);
   fs.createReadStream(file).pipe(res);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -138,7 +150,7 @@ const mock = () => {
           ? Array.from({ length: 40 }, (_, i) => `word${i} `)
           : last.includes("math please") ? ["The area is $\\pi r^2$.\n\n$$\\frac{a}{b}$$\n"]
           : last.includes("picture please") ? ["Here is your picture."]
-          : last.includes("code please") ? ["Try this:\n\n```js\nconst xs = [1, 2, 3];\nconsole.log(xs.map(x => x * 2).join(','));\n```\n\n```js\nnope(\n```\n"]
+          : last.includes("code please") ? ["Try this:\n\n```js\nconst xs = [1, 2, 3];\nconsole.log(xs.map(x => x * 2).join(','));\n```\n\n```js\nnope(\n```\n\n```js\nfunction f(){ for(let i=0;i<1e9;i++); } for(;;) f();\n```\n\n```js\nconsole.log(typeof fetch, typeof XMLHttpRequest, typeof indexedDB);\n```\n"]
           : ["Hello! Here is **bo", "ld** text, ", "<img src=x onerror=\"window.__xss=1\"> ", "and [a link](https://example.com).", `\n\nRun ${db.calls.filter((c) => c === "td_chat").length}`];
         ch.onmessage({ type: "thinking", value: "Let me think." });
         const picture = last.includes("picture please") ? { mime: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" } : null;
@@ -168,12 +180,7 @@ const mock = () => {
         if (a.index < m.variants.length) { m.variants[m.variant] = { text: m.text, thinking: m.thinking, sources: m.sources, error: m.error }; Object.assign(m, m.variants[a.index]); m.variant = a.index; }
         return m;
       }
-      case "td_run_code": {
-        if (!["js", "javascript"].includes(a.language)) throw "Only JavaScript can be run in talkdude 2.";
-        const out = []; const log = (...x) => out.push(x.join(" "));
-        try { new Function("console", a.code)({ log }); return { output: out.join("\n"), error: null }; }
-        catch (e) { return { output: out.join("\n"), error: String(e) }; }
-      }
+      case "td_run_code": throw "The app runs code on the screen; td_run_code must not be called.";
       case "td_export_chat": db.exported = a.conversationId; return "/home/u/Downloads/chat.md";
       case "td_save_file": db.savedFile = a.name; return "/home/u/Downloads/" + a.name;
       case "td_message_set_text": { const m = db.msgs.find((x) => x.id === a.messageId); m.text = a.text; return m; }
@@ -318,6 +325,13 @@ async function run(viewport) {
   await page.click(".msg.model:not(.live) .code >> nth=1 >> [data-act=run]");
   await page.waitForSelector(".code-out.bad");
   check("run shows the error", (await page.textContent(".code-out.bad")).length > 3);
+  // Endless code is stopped; the code can't reach the network or storage.
+  await page.click(".msg.model:not(.live) .code >> nth=2 >> [data-act=run]");
+  await page.waitForSelector(".code >> nth=2 >> .code-out.bad >> text=too long", { timeout: 15000 });
+  check("endless code is stopped", true);
+  await page.click(".msg.model:not(.live) .code >> nth=3 >> [data-act=run]");
+  await page.waitForSelector(".code >> nth=3 >> .code-out:not([hidden]) >> text=undefined");
+  check("code has no network", (await page.textContent(".code >> nth=3 >> .code-out")).trim() === "undefined undefined undefined");
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.click(".msg.model:not(.live) .code >> nth=0 >> [data-act=copy]");
   await page.waitForTimeout(150);
