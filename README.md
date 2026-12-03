@@ -15,6 +15,8 @@
 
 ---
 
+> **New in 2.0.4:** smaller again (Android about 11 MB, Windows, Mac and Linux about 1.7 MB smaller): **Run** now uses the device's own JavaScript engine in a closed-off worker. The Linux version runs on Ubuntu 24.04, Debian 13, Fedora 40 and newer again (2.0.2 and 2.0.3 needed Ubuntu 26.04), and its AppImage is about 8 MB smaller.
+>
 > **New in 2.0.3:** a smaller download (about 1 MB less for Android, a third less for the Edge version) with the same speed, and the character editor asks before throwing away unsaved changes.
 >
 > **New in 2.0.2:** a full review fixed about 60 problems: Gemini 3 Pro works, Google search sources stay with the answer, Back on Android and Escape close the window on top instead of leaving the app, answers can be selected and copied, "forget …" removes the right memory, runaway JavaScript in Run stops by itself, backups now include your settings and instructions, the microphone and camera work on Linux, and more.
@@ -55,7 +57,7 @@ Your chats are stored only on your device. talkdude has no server of its own.
 - **Characters.** Chat with built-in characters (Sora, Captain Reyes, Arfa, Detective Lin…) or **Create a Chat AI** in three steps: a photo or emoji, personality traits, how they talk and what they are to you, then the first message. Built-ins can be edited and reset. Import Character Card V2/V3 files (JSON or PNG, as used by SillyTavern and Chub) and export your own as cards.
 - **Your style.** Tell talkdude your name, how it should answer, and add your own instructions to switch on and off (Settings → You & style).
 - **Chats.** Search, pin, rename and delete chats (one by one or several at once); edit your last message or have the answer written again and flip between the versions with ‹ ›; edit an answer or pin it to memory. Save a chat as a Markdown file with the export button.
-- **Code and math.** Code in answers is coloured and has a Copy button; JavaScript also has **Run**, inside the app in a sandbox (the [Boa](https://boajs.dev) engine) with no access to your files, the network or the app. Math ($…$) is shown as real formulas. Pictures made by Gemini image models can be saved with one tap.
+- **Code and math.** Code in answers is coloured and has a Copy button; JavaScript also has **Run**: the code runs in a closed-off worker with no access to your files, the network or the app, and is stopped after 8 seconds (the Edge version uses the [Boa](https://boajs.dev) engine). Math ($…$) is shown as real formulas. Pictures made by Gemini image models can be saved with one tap.
 - **Backup.** Settings → Data → *Back up everything* saves your chats, memory, characters and settings (never your API keys) to one file in Downloads; *Restore a backup* brings them back on any device, also from talkdude 1 backups.
 - **No chat limits.** talkdude never counts your messages.
 - **Nothing-inspired look.** Black and white, a single red dot, dot-matrix headings. Dark, light or follow the system.

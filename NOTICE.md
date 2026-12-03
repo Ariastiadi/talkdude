@@ -58,7 +58,7 @@ talkdude 2's screen and app core use these Rust libraries, each under its own li
 
 Voice input in talkdude 2 uses [candle](https://github.com/huggingface/candle) (MIT or Apache-2.0, © Hugging Face) to run OpenAI's [Whisper](https://github.com/openai/whisper) (MIT License, © OpenAI). The app includes Whisper's multilingual vocabulary (from the openai-whisper package) and the mel filter bank from candle's Whisper example. The models are downloaded when you choose them: Whisper tiny in the quantized GGUF build published by [lmz/candle-whisper](https://huggingface.co/lmz/candle-whisper), and Whisper base from [openai/whisper-base](https://huggingface.co/openai/whisper-base).
 
-The **Run** button for JavaScript code in talkdude 2 uses the [Boa](https://github.com/boa-dev/boa) engine (MIT or Unlicense). Character cards are read and written with [base64](https://github.com/marshallpierce/rust-base64) (MIT or Apache-2.0).
+The **Run** button for JavaScript code in the Edge version uses the [Boa](https://github.com/boa-dev/boa) engine (MIT or Unlicense). Character cards are read and written with [base64](https://github.com/marshallpierce/rust-base64) (MIT or Apache-2.0).
 
 Math in answers is turned into MathML with [latex2mathml](https://github.com/osanshouo/latex2mathml) (MIT). The Edge version keeps its data with SQLite through [sqlite-wasm-rs and sqlite-wasm-vfs](https://github.com/Spxg/sqlite-wasm-rs) (MIT; SQLite is public domain) and reads model tokenizers with [fancy-regex](https://github.com/fancy-regex/fancy-regex) (MIT). Whisper's log-mel spectrogram in `crates/app/src/mel.rs` follows candle's implementation (MIT or Apache-2.0), itself after whisper.cpp (MIT).
 
