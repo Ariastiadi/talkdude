@@ -246,6 +246,13 @@ try {
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
   check("extension id fixed by the manifest key", !!manifest.key && appUrl.startsWith("chrome-extension://"));
   check("no errors in console", errors.length === 0, errors.join(" | "));
+
+  // A second window can't open the same storage: it says so plainly.
+  const second = await ctx.newPage();
+  await second.goto(appUrl);
+  await second.waitForSelector(".fatal", { timeout: 30000 });
+  check("second window explains itself", /already open/i.test(await second.textContent(".fatal")));
+  await second.close();
 } finally {
   await ctx.close();
   provider.close();

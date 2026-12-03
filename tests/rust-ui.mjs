@@ -527,7 +527,7 @@ async function run(viewport) {
   const backup = { app: "talkdude", version: 2, exportedAt: 1, conversations: [{ id: "bk1", title: "From backup", model: "x::y", created: 1, updated: 1, characterId: null, pinned: false }],
     messages: [{ id: "bkm", conversationId: "bk1", role: "user", text: "restored hi", thinking: "", images: [], error: null, created: 1, files: [], sources: [], variants: [], variant: 0 }], notes: [], characters: [], persona: null, systemPrompt: "", providers: [] };
   await page.setInputFiles(".dialog input[type=file]", { name: "b.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(backup)) });
-  await page.waitForSelector(".toast >> text=Restored 1 chats");
+  await page.waitForSelector(".toast >> text=Restored 1 chat,");
   await page.waitForSelector(".conv-title >> text=From backup");
   check("backup restored", true);
   await page.setInputFiles(".dialog input[type=file]", { name: "x.json", mimeType: "application/json", buffer: Buffer.from("{}") });
@@ -595,6 +595,54 @@ async function run(viewport) {
   await page.click(".conv >> nth=-1 >> [aria-label=Pin]");
   await page.waitForFunction((t) => document.querySelector(".conv .conv-title").textContent.includes(t.trim().slice(0, 8)), before);
   check("pinned chat goes on top", await page.isVisible(".side-label >> text=Pinned"));
+
+  // Renaming: the box is ready to type, and tapping elsewhere keeps the new name.
+  await page.hover(".conv >> nth=0");
+  await page.click(".conv >> nth=0 >> [aria-label=Rename]");
+  await page.waitForSelector(".conv-rename");
+  check("rename box focused", await page.evaluate(() => document.activeElement?.classList.contains("conv-rename")));
+  await page.keyboard.type("Renamed by blur");
+  await page.click(".chat");
+  await page.waitForSelector(".conv-title >> text=Renamed by blur");
+  check("rename kept on blur", true);
+
+  // Answers can be selected and copied.
+  check("answer text selectable", await page.evaluate(() => {
+    const m = document.createElement("div"); m.className = "md"; document.querySelector(".chat").append(m);
+    const ok = getComputedStyle(m).userSelect === "text" || getComputedStyle(m).webkitUserSelect === "text"; m.remove(); return ok; }));
+
+  // The model picker stays on the chosen model after "+ Add AI provider…".
+  const chosen = await page.$eval(".model-picker", (s) => s.value);
+  await page.selectOption(".model-picker", "__add");
+  await page.waitForSelector(".dialog");
+  check("picker stays on the model", (await page.$eval(".model-picker", (s) => s.value)) === chosen);
+
+  // Escape inside a field with text only leaves the field; the window stays open.
+  await page.click(".tab >> text=Memory");
+  await page.fill(".dialog .add-row input", "half-typed note");
+  await page.press(".dialog .add-row input", "Escape");
+  await page.waitForTimeout(200);
+  check("escape in a field keeps the window", await page.isVisible(".dialog"));
+  await page.fill(".dialog .add-row input", "");
+
+  // Back (Android) and Escape close windows instead of leaving the app.
+  await page.goBack();
+  await page.waitForSelector(".dialog", { state: "detached" });
+  check("back closes settings, app stays", page.url().startsWith(url) && (await page.isVisible(".composer")));
+  await page.click(".side-link >> text=Characters");
+  await page.waitForSelector(".char-card");
+  await page.click(".char-card >> nth=0");
+  await page.waitForSelector(".sheet");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".sheet", { state: "detached" });
+  check("escape closes the character page", await page.isVisible(".char-card"));
+  await page.goBack();
+  await page.waitForSelector(".composer");
+  check("back leaves characters, app stays", page.url().startsWith(url));
+  await page.click(".side-settings");
+  await page.click(".dialog-head .icon-btn");
+  await page.waitForTimeout(300);
+  check("closing on screen leaves history alone", page.url().startsWith(url) && (await page.evaluate(() => history.length)) >= 1);
 
   check("no errors in console", errors.length === 0, errors.join(" | "));
   await page.close();
