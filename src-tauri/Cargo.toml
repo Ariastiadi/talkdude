@@ -1,6 +1,6 @@
 [package]
 name = "talkdude"
-version = "2.0.2"
+version = "2.0.3"
 description = "talkdude - multi-provider AI chat companion"
 authors = ["Ariastiadi", "iamlooper (original Lumi AI)"]
 edition = "2021"
@@ -63,5 +63,22 @@ tauri-plugin-android-fs = { version = "=28.1.0", features = ["legacy_storage_per
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+# Smallest code for the app itself...
+opt-level = "z"
 strip = true
+
+# ...but Whisper's number crunching keeps its speed.
+[profile.release.package.candle-core]
+opt-level = "s"
+[profile.release.package.candle-nn]
+opt-level = "s"
+[profile.release.package.candle-transformers]
+opt-level = "s"
+[profile.release.package.gemm]
+opt-level = "s"
+[profile.release.package.gemm-common]
+opt-level = "s"
+[profile.release.package.gemm-f32]
+opt-level = "s"
+[profile.release.package.gemm-f16]
+opt-level = "s"
