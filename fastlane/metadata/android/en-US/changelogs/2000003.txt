@@ -1,0 +1,1 @@
+Smaller download: the app and the Edge version are smaller, with the same speed for on-device AI and voice. The character editor asks before throwing away unsaved changes.
