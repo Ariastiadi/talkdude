@@ -563,6 +563,11 @@ async function run(viewport) {
   await page.click(".char-form >> text=Next");
   check("creator asks for a name", (await page.textContent(".char-form .status.bad")).includes("name"));
   await page.fill(".char-form label:has-text('Name') input", "Budi");
+  // Closing with unsaved changes asks first.
+  await page.click(".char-form-head [aria-label=Close]");
+  check("editor asks before discarding", await page.isVisible(".discard-ask"));
+  await page.click(".discard-ask >> text=Keep editing");
+  check("keep editing keeps the draft", (await page.inputValue(".char-form label:has-text('Name') input")) === "Budi");
   await page.click(".emoji >> text=🦊");
   await page.click(".char-form >> text=Next");
   await page.click(".chip-picker >> text=Cheerful");
