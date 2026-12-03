@@ -1,6 +1,6 @@
 [package]
 name = "talkdude-app"
-version = "2.0.3"
+version = "2.0.4"
 description = "talkdude app backend: the data, answers, memory, files and voice, shared by the Tauri app and the browser (Edge) version"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -27,9 +27,10 @@ reqwest = { version = "0.12.28", default-features = false, features = ["stream",
 tokio = { version = "1", features = ["sync", "time", "macros"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
-# "Run" for JavaScript in answers (sandboxed, pure Rust). "fuzz" turns on Boa's
-# instruction budget, which stops runaway code even inside nested calls.
-# Without Boa's default extras (Temporal time zones etc.): about 0.8 MB smaller.
+
+# The app (Android, Windows, macOS, Linux) runs "Run" code in a Web Worker on the
+# screen, so Boa is only needed here for its tests.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 boa_engine = { version = "0.22.0", default-features = false, features = ["fuzz"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -37,6 +38,9 @@ reqwest = { version = "0.12.28", default-features = false, features = ["stream"]
 tokio = { version = "1", features = ["sync", "macros"] }
 rusqlite = { version = "0.43" }
 uuid = { version = "1", features = ["v4", "js"] }
+# "Run" for JavaScript in the Edge version (sandboxed, pure Rust): extension pages
+# can't run code any other way. "fuzz" turns on Boa's instruction budget, which
+# stops runaway code even inside nested calls; no default extras (smaller).
 boa_engine = { version = "0.22.0", default-features = false, features = ["js", "fuzz"] }
 js-sys = "0.3"
 getrandom = { version = "0.3", features = ["wasm_js"] }
