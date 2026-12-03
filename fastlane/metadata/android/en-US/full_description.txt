@@ -7,11 +7,11 @@ Download a small open model once (Qwen 3.5, Qwen 2.5 or Llama 3.2) and chat as m
 Google Gemini, Claude, OpenAI, Groq, OpenRouter's free models, DeepSeek, Mistral, Ollama or any OpenAI-compatible server.
 
 <b>Features</b>
-• Memory like the big chat apps: say "save to memory", see and edit everything it learned, Undo any save
+• Memory like the big chat apps: say "save to memory", see and edit everything it learned
 • Talk instead of typing (Whisper runs on your phone), hear answers read aloud, or use hands-free voice chat with the camera
 • Attach pictures, PDF, Word, text and code files to any AI
 • Web search and link reading for every AI, no key needed
-• Think mode and a Run button for JavaScript and Python code
+• Think mode and a Run button for JavaScript code
 • Create your own chat characters (Character Card V2 import/export)
 • Swipes, reply editing, pinned memories and personas for role-play
 • Export chats, back up and restore everything
