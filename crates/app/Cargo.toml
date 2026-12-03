@@ -1,6 +1,6 @@
 [package]
 name = "talkdude-app"
-version = "2.0.2"
+version = "2.0.3"
 description = "talkdude app backend: the data, answers, memory, files and voice, shared by the Tauri app and the browser (Edge) version"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -29,13 +29,14 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 # "Run" for JavaScript in answers (sandboxed, pure Rust). "fuzz" turns on Boa's
 # instruction budget, which stops runaway code even inside nested calls.
-boa_engine = { version = "0.22.0", features = ["fuzz"] }
+# Without Boa's default extras (Temporal time zones etc.): about 0.8 MB smaller.
+boa_engine = { version = "0.22.0", default-features = false, features = ["fuzz"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reqwest = { version = "0.12.28", default-features = false, features = ["stream"] }
 tokio = { version = "1", features = ["sync", "macros"] }
 rusqlite = { version = "0.43" }
 uuid = { version = "1", features = ["v4", "js"] }
-boa_engine = { version = "0.22.0", features = ["js", "fuzz"] }
+boa_engine = { version = "0.22.0", default-features = false, features = ["js", "fuzz"] }
 js-sys = "0.3"
 getrandom = { version = "0.3", features = ["wasm_js"] }
