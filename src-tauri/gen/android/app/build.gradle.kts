@@ -66,7 +66,8 @@ android {
         getByName("release") {
             // Allow plain HTTP so a phone can reach Ollama / LM Studio running on a PC in the same Wi-Fi.
             manifestPlaceholders["usesCleartextTraffic"] = "true"
-            signingConfig = signingConfigs.getByName("release")
+            // Signed when a key is set up (CI or keystore.properties); otherwise an unsigned build.
+            signingConfigs.getByName("release").takeIf { it.storeFile != null }?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             // Compress the native library inside the APK: a much smaller download.
