@@ -24,6 +24,9 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        // The screen is the app's own (English); the libraries' translations for ~90
+        // languages are never shown, so leave them out of the APK.
+        resourceConfigurations += listOf("en")
     }
     signingConfigs {
         create("release") {
