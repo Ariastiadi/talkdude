@@ -120,13 +120,30 @@ async fn run_loop(c: Ctx, run: u64) {
                 c.attachments.set(vec![crate::state::Attachment::Picture("camera.jpg".into(), img)]);
             }
         }
-        c.send(text);
+        c.voice_tap.set(false);
+        let before = c.messages.with_untracked(|m| m.last().map(|x| x.id.clone()));
+        if !c.send(text) {
+            // Nothing was sent (no model ready, or another chat is answering).
+            c.attachments.set(vec![]);
+            close(c);
+            return;
+        }
         mic::sleep(50).await;
         while alive(c, run) && c.busy() {
+            // A tap while it thinks stops the answer.
+            if c.voice_tap.get_untracked() {
+                c.voice_tap.set(false);
+                c.stop();
+            }
             mic::sleep(150).await;
         }
         if !alive(c, run) {
             return;
+        }
+        c.voice_tap.set(false);
+        if c.messages.with_untracked(|m| m.last().map(|x| x.id.clone())) == before {
+            // No new answer (stopped or failed before saving): listen again.
+            continue;
         }
         // 4. Read it aloud.
         let last = c.messages.with_untracked(|m| m.last().cloned()).filter(|m| m.role == Role::Model && m.error.is_none() && !m.text.is_empty());
@@ -218,7 +235,7 @@ pub fn VoiceChat() -> impl IntoView {
     };
     view! {
         <div class="voice-chat" class:with-cam=move || cam_on.get() role="dialog" aria-label="Voice chat">
-            <button class="icon-btn voice-close" aria-label="End voice chat" on:click=move |_| close(c)>{icons::close()}</button>
+            <button class="icon-btn voice-close" aria-label="End voice chat" data-close="" on:click=move |_| close(c)>{icons::close()}</button>
             <video class="voice-cam" node_ref=video autoplay=true muted=true playsinline=true class:shown=move || cam_on.get()></video>
             <div class="voice-cam-tools">
                 <button class="icon-btn" class:on=move || cam_on.get() title="Camera: the AI also sees what you show it"

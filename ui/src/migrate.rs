@@ -121,9 +121,13 @@ pub async fn run(c: Ctx) {
                 c.settings.set(s);
             }
             if sum.conversations + sum.providers + sum.notes + sum.characters > 0 {
+                use crate::state::count;
                 c.notify(format!(
-                    "Moved from talkdude 1: {} chats, {} AI providers, {} memories, {} characters.",
-                    sum.conversations, sum.providers, sum.notes, sum.characters
+                    "Moved from talkdude 1: {}, {}, {}, {}.",
+                    count(sum.conversations, "chat", "chats"),
+                    count(sum.providers, "AI provider", "AI providers"),
+                    count(sum.notes, "memory", "memories"),
+                    count(sum.characters, "character", "characters")
                 ));
             }
         }
@@ -157,9 +161,13 @@ pub async fn run(c: Ctx) {
                 c.settings.set(s);
             }
             if sum.conversations + sum.providers + sum.notes + sum.characters > 0 {
+                use crate::state::count;
                 c.notify(format!(
-                    "Moved from talkdude 1: {} chats, {} AI providers, {} memories, {} characters.",
-                    sum.conversations, sum.providers, sum.notes, sum.characters
+                    "Moved from talkdude 1: {}, {}, {}, {}.",
+                    count(sum.conversations, "chat", "chats"),
+                    count(sum.providers, "AI provider", "AI providers"),
+                    count(sum.notes, "memory", "memories"),
+                    count(sum.characters, "character", "characters")
                 ));
             }
         }

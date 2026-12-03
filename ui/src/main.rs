@@ -1,5 +1,6 @@
 //! talkdude 2: the screen, written in Rust (Leptos) and compiled to WebAssembly.
 
+mod back;
 mod bridge;
 mod camera;
 mod characters;
@@ -43,6 +44,27 @@ fn apply_theme(theme: &str) {
             _ => {}
         }
     }
+    tell_android(theme);
+}
+
+/// On Android the status and navigation bars take the app's colours, not the phone's.
+fn tell_android(theme: &str) {
+    let w = window();
+    let Ok(bridge) = js_sys::Reflect::get(&w, &"TalkdudeUI".into()) else { return };
+    if bridge.is_undefined() || bridge.is_null() {
+        return;
+    }
+    let system_dark = w.match_media("(prefers-color-scheme: dark)").ok().flatten().map(|m| m.matches()).unwrap_or(false);
+    let dark = match theme {
+        "dark" => true,
+        "light" => false,
+        _ => system_dark,
+    };
+    if let Ok(f) = js_sys::Reflect::get(&bridge, &"setDark".into()) {
+        if let Some(f) = f.dyn_ref::<js_sys::Function>() {
+            let _ = f.call1(&bridge, &wasm_bindgen::JsValue::from_bool(dark));
+        }
+    }
 }
 
 /// Touch screens: Enter makes a new line, the send button sends.
@@ -55,7 +77,16 @@ fn App() -> impl IntoView {
     let c = Ctx::new();
     provide_context(c);
     c.load();
+    back::install(c);
     Effect::new(move |_| apply_theme(&c.settings.with(|s| s.theme.clone())));
+    // "Follow the system": switch the bars when the phone switches dark mode.
+    if let Ok(Some(mq)) = window().match_media("(prefers-color-scheme: dark)") {
+        let on_change = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            tell_android(&c.settings.with_untracked(|s| s.theme.clone()));
+        });
+        let _ = mq.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+        on_change.forget();
+    }
 
     view! {
         <div class="shell" class:drawer-open=move || c.sidebar_open.get()>
@@ -72,6 +103,15 @@ fn App() -> impl IntoView {
             </Show>
             <Show when=move || c.voice_open.get()>
                 <voice::VoiceChat />
+            </Show>
+            <Show when=move || c.fatal.get().is_some()>
+                <div class="fatal" role="alert">
+                    <div class="fatal-box">
+                        <h2>"talkdude couldn't start"</h2>
+                        <p>{move || c.fatal.get().unwrap_or_default()}</p>
+                        <button class="btn-primary" on:click=|_| { if let Some(w) = web_sys::window() { let _ = w.location().reload(); } }>"Try again"</button>
+                    </div>
+                </div>
             </Show>
             <Show when=move || c.toast.get().is_some()>
                 <div class="toast" role="status">{move || c.toast.get().unwrap_or_default()}</div>
@@ -202,14 +242,42 @@ fn ConvRow(cv: talkdude_core::Conversation) -> impl IntoView {
             >
                 {
                     let id_ren = id_ren.clone();
+                    let id_ren2 = id_ren.clone();
                     let t = title.clone();
+                    let t2 = title.clone();
+                    let input: NodeRef<html::Input> = NodeRef::new();
+                    // Ready to type straight away.
+                    Effect::new(move |_| {
+                        if let Some(el) = input.get() {
+                            let _ = el.focus();
+                            el.select();
+                        }
+                    });
+                    let cancelled = StoredValue::new(false);
                     view! {
-                        <input class="conv-rename" prop:value=t aria-label="Chat name"
+                        <input class="conv-rename" node_ref=input prop:value=t aria-label="Chat name"
                             on:keydown=move |ev: leptos::ev::KeyboardEvent| {
-                                if ev.key() == "Enter" { c.rename(id_ren.clone(), event_target_value(&ev)); renaming.set(false); }
-                                if ev.key() == "Escape" { renaming.set(false); }
+                                if ev.key() == "Enter" {
+                                    ev.prevent_default();
+                                    let v = event_target_value(&ev);
+                                    if !v.trim().is_empty() { c.rename(id_ren.clone(), v.trim().to_string()); }
+                                    cancelled.set_value(true);
+                                    renaming.set(false);
+                                }
+                                if ev.key() == "Escape" {
+                                    ev.prevent_default();
+                                    cancelled.set_value(true);
+                                    renaming.set(false);
+                                }
                             }
-                            on:blur=move |_| renaming.set(false) />
+                            on:blur=move |ev| {
+                                // Tapping elsewhere keeps the new name (Escape cancels).
+                                if !cancelled.get_value() {
+                                    let v = event_target_value(&ev);
+                                    if !v.trim().is_empty() && v.trim() != t2 { c.rename(id_ren2.clone(), v.trim().to_string()); }
+                                }
+                                renaming.set(false);
+                            } />
                     }
                 }
             </Show>
@@ -267,17 +335,11 @@ fn ModelPicker() -> impl IntoView {
         <select class="model-picker" aria-label="Model"
             on:change=move |ev| {
                 let v = event_target_value(&ev);
-                if v == "__add" {
-                    c.open_settings(SettingsTab::Providers);
-                    // Put the picker back on the current model.
+                if v == "__add" || v == "__device" {
+                    // Put the picker back on the current model, so choosing this again works.
                     let sel = c.settings.get_untracked().selected_model;
-                    c.settings.update(|s| s.selected_model = String::new());
-                    c.settings.update(|s| s.selected_model = sel);
-                } else if v == "__device" {
-                    c.open_settings(SettingsTab::Device);
-                    let sel = c.settings.get_untracked().selected_model;
-                    c.settings.update(|s| s.selected_model = String::new());
-                    c.settings.update(|s| s.selected_model = sel);
+                    event_target::<web_sys::HtmlSelectElement>(&ev).set_value(&sel);
+                    c.open_settings(if v == "__add" { SettingsTab::Providers } else { SettingsTab::Device });
                 } else {
                     c.set_model(v);
                 }
@@ -293,14 +355,15 @@ fn ModelPicker() -> impl IntoView {
                 }
                 let empty = groups.is_empty();
                 view! {
-                    {empty.then(|| view! { <option value="" selected=true>"No model yet"</option> })}
+                    {empty.then(|| view! { <option value="" prop:selected=true>"No model yet"</option> })}
                     {groups.into_iter().map(|(group, items)| {
                         let sel = sel.clone();
                         view! {
                             <optgroup label=group>
                                 {items.into_iter().map(|(id, label)| {
                                     let s = id == sel;
-                                    view! { <option value=id selected=s>{label}</option> }
+                                    // The property, not the attribute: it still works after the user picked by hand.
+                                    view! { <option value=id prop:selected=s>{label}</option> }
                                 }).collect_view()}
                             </optgroup>
                         }
@@ -626,7 +689,7 @@ fn Chat() -> impl IntoView {
     view! {
         <div class="chat" node_ref=scroller on:click=on_click>
             <div class="chat-inner">
-                <Show when=move || c.messages.with(|m| m.is_empty()) && !c.busy()>
+                <Show when=move || c.messages.with(|m| m.is_empty()) && !c.busy_here()>
                     <Welcome />
                 </Show>
                 {move || {
@@ -680,14 +743,26 @@ fn dictate(c: Ctx, text: RwSignal<String>, area: NodeRef<html::Textarea>) {
             if !mic::ready(c) {
                 return;
             }
-            c.dictation.set(1);
+            // 3 = starting (the browser may still be asking for the microphone).
+            c.dictation.set(3);
             spawn_local(async move {
-                if let Err(e) = mic::start(|_| {}).await {
-                    c.dictation.set(0);
-                    c.notify(e);
+                match mic::start(|_| {}).await {
+                    Ok(()) => {
+                        if c.dictation.get_untracked() == 3 {
+                            c.dictation.set(1);
+                        } else {
+                            mic::stop_and_discard();
+                        }
+                    }
+                    Err(e) => {
+                        c.dictation.set(0);
+                        c.notify(e);
+                    }
                 }
             });
         }
+        // Still starting (the browser may be asking for the microphone): wait for it.
+        3 => {}
         1 => {
             let pcm = mic::stop();
             c.dictation.set(2);
@@ -729,11 +804,10 @@ fn Composer() -> impl IntoView {
     };
     let submit = move || {
         let t = text.get_untracked();
-        if (t.trim().is_empty() && c.attachments.with_untracked(|a| a.is_empty())) || c.busy() {
+        if t.trim().is_empty() && c.attachments.with_untracked(|a| a.is_empty()) {
             return;
         }
-        c.send(t);
-        if c.busy() {
+        if c.send(t) {
             text.set(String::new());
             if let Some(el) = area.get_untracked() {
                 el.set_value("");
@@ -742,6 +816,18 @@ fn Composer() -> impl IntoView {
         }
     };
     let can_send = move || !text.with(|t| t.trim().is_empty()) || c.attachments.with(|a| !a.is_empty());
+    // Sending failed: the text comes back.
+    Effect::new(move |_| {
+        if let Some(t) = c.retry_text.get() {
+            c.retry_text.set(None);
+            if text.with_untracked(|x| x.trim().is_empty()) {
+                text.set(t.clone());
+                if let Some(el) = area.get_untracked() {
+                    el.set_value(&t);
+                }
+            }
+        }
+    });
 
     view! {
         <div class="composer-wrap">
@@ -764,7 +850,7 @@ fn Composer() -> impl IntoView {
                 </div>
             </Show>
             <div class="composer">
-                <input type="file" multiple class="hidden-input" node_ref=picker
+                <input type="file" multiple class="hidden-input" tabindex="-1" aria-hidden="true" node_ref=picker
                     accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.xml,.html,.htm,.log,.yaml,.yml,.toml,.ini,.rs,.py,.js,.ts,.tsx,.jsx,.java,.kt,.c,.cpp,.h,.cs,.go,.php,.rb,.swift,.sql,.sh"
                     on:change=move |ev| {
                         let input: web_sys::HtmlInputElement = event_target(&ev);
@@ -800,7 +886,7 @@ fn Composer() -> impl IntoView {
                     <button class="icon-btn tool-btn wave-btn" title="Voice chat" aria-label="Voice chat" on:click=move |_| voice::open(c)>{icons::wave()}</button>
                 </Show>
                 <Show
-                    when=move || c.busy()
+                    when=move || c.busy_here()
                     fallback=move || view! {
                         <button class="send-btn" aria-label="Send" title="Send" disabled=move || !can_send() on:click=move |_| submit()>{icons::send()}</button>
                     }
@@ -828,7 +914,8 @@ fn tool_row(icon: AnyView, title: &'static str, sub: &'static str, on: Signal<bo
 #[component]
 fn ToolsBar() -> impl IntoView {
     let c = ctx();
-    let open = RwSignal::new(false);
+    let open = c.tools_open;
+    on_cleanup(move || open.set(false));
     let web = Signal::derive(move || c.settings.with(|s| s.web));
     let think = Signal::derive(move || c.settings.with(|s| s.think));
     let code = Signal::derive(move || c.settings.with(|s| s.code_execution));
@@ -861,7 +948,7 @@ fn ToolsBar() -> impl IntoView {
                     <Show when=move || active() != 0><span class="tools-count">{active}</span></Show>
                 </button>
                 <Show when=move || open.get()>
-                    <div class="popup-backdrop" on:click=move |_| open.set(false)></div>
+                    <div class="popup-backdrop" data-close="" on:click=move |_| open.set(false)></div>
                     <div class="tools-menu" role="menu">
                         <div class="tools-head">"Tools"</div>
                         {tool_row(icons::globe().into_any(), "Web search", "Search the internet and read pages before answering", web, move || save(|s| s.web = !s.web))}
@@ -948,6 +1035,9 @@ fn AiSetup() -> impl IntoView {
         done
     });
     let start_gemini = move || {
+        if busy.get_untracked() {
+            return; // already checking (Enter pressed twice)
+        }
         let k = key.get_untracked().trim().to_string();
         if k.len() < 20 {
             status.set(Some((false, "Paste the whole key from Google AI Studio.".into())));
@@ -988,7 +1078,7 @@ fn AiSetup() -> impl IntoView {
         <div class="setup-cards">
             <div class="setup-card">
                 <div class="setup-head">{icons::chip()}<span class="setup-title">"On-device AI"</span></div>
-                <p class="setup-sub">"No key · no limits · works offline. Runs on this device, so nothing you type leaves it."</p>
+                <p class="setup-sub">"No key · no limits · works offline. Runs on this device, so what you type stays on it (only links you paste are opened)."</p>
                 {move || pick().map(|m| {
                     let (file, url, size, key2) = (m.file.clone(), m.url.clone(), m.size, m.key.clone());
                     view! {

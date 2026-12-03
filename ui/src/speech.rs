@@ -63,7 +63,9 @@ pub fn speak(c: Ctx, id: String, markdown: &str) {
         let cb = Closure::<dyn FnMut(JsValue, JsValue)>::new(move |uid: JsValue, ev: JsValue| {
             let uid = uid.as_string().unwrap_or_default();
             let ev = ev.as_string().unwrap_or_default();
-            if (uid == done_id && ev == "done") || ev == "error" || ev == "stopped" {
+            // Only this reading's pieces count (stopping the previous one reports "stopped" too).
+            let mine = uid.starts_with(&format!("{want}#"));
+            if mine && ((uid == done_id && ev == "done") || ev == "error" || ev == "stopped") {
                 if speaking.get_untracked().as_deref() == Some(want.as_str()) {
                     speaking.set(None);
                 }

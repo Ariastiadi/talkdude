@@ -18,6 +18,8 @@ pub fn CharactersView() -> impl IntoView {
     let c = ctx();
     let editing = RwSignal::new(None::<Character>);
     let detail = RwSignal::new(None::<Character>);
+    Effect::new(move |_| c.sheet_open.set(editing.with(|e| e.is_some()) || detail.with(|d| d.is_some())));
+    on_cleanup(move || c.sheet_open.set(false));
     let query = RwSignal::new(String::new());
     let category = RwSignal::new("All");
     let list = move || {
@@ -118,6 +120,7 @@ fn Detail(ch: Character, detail: RwSignal<Option<Character>>, editing: RwSignal<
     view! {
         <div class="sheet-scrim" on:click=move |_| detail.set(None)>
             <div class="sheet" role="dialog" aria-label=ch.name.clone() on:click=|ev| ev.stop_propagation()>
+                <button class="icon-btn sheet-close" aria-label="Close" data-close="" on:click=move |_| detail.set(None)>{icons::close()}</button>
                 <span class="char-avatar big">{avatar_text(&ch.avatar)}</span>
                 <h2 class="sheet-title">{ch.name.clone()}</h2>
                 <p class="sheet-sub">{ch.tagline.clone()}</p>
@@ -186,11 +189,16 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
         }
         None
     };
+    let saving = RwSignal::new(false);
     let save = move |chat: bool| {
+        if saving.get_untracked() {
+            return; // a double tap would make two characters
+        }
         if let Some(e) = check(2) {
             status.set(Some(e));
             return;
         }
+        saving.set(true);
         let mut d = draft.get_untracked();
         d.tags = tags_text.get_untracked().split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).take(8).collect();
         spawn_local(async move {
@@ -206,15 +214,19 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
                 }
                 Err(e) => status.set(Some(e)),
             }
+            saving.set(false);
         });
     };
     let remove = move || {
         let d = draft.get_untracked();
         spawn_local(async move {
-            if bridge::character_delete(&d.id).await.is_ok() {
-                c.reload_characters();
-                editing.set(None);
-                c.notify(if d.built_in { "Character reset" } else { "Character deleted" });
+            match bridge::character_delete(&d.id).await {
+                Ok(()) => {
+                    c.reload_characters();
+                    editing.set(None);
+                    c.notify(if d.built_in { "Character reset" } else { "Character deleted" });
+                }
+                Err(e) => status.set(Some(e)),
             }
         });
     };
@@ -224,7 +236,7 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
         <div class="form char-form">
             <div class="char-form-head">
                 <h2 class="sheet-title">{if is_new { "Create a Chat AI".to_string() } else { format!("Edit {}", d0.name) }}</h2>
-                <button class="icon-btn" aria-label="Close" on:click=move |_| editing.set(None)>{icons::close()}</button>
+                <button class="icon-btn" aria-label="Close" data-close="" on:click=move |_| editing.set(None)>{icons::close()}</button>
             </div>
             {is_new.then(|| view! {
                 <div class="steps">
@@ -327,8 +339,16 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
                         <button class="btn-primary" on:click=move |_| save(true)>"Save & chat"</button>
                         <button class="btn" on:click=move |_| save(false)>"Save"</button>
                         <button class="btn" on:click=move |_| editing.set(None)>"Back"</button>
-                        {(!d.built_in || d.customized).then(|| view! {
-                            <button class="btn danger" on:click=move |_| remove()>{if d.built_in { "Reset to original" } else { "Delete" }}</button>
+                        {(!d.built_in || d.customized).then(|| {
+                            let ask = RwSignal::new(false);
+                            let built_in = d.built_in;
+                            view! {
+                                <Show when=move || ask.get()
+                                    fallback=move || view! { <button class="btn danger" on:click=move |_| ask.set(true)>{if built_in { "Reset to original…" } else { "Delete…" }}</button> }>
+                                    <button class="btn danger" on:click=move |_| { ask.set(false); remove(); }>{if built_in { "Yes, reset" } else { "Yes, delete" }}</button>
+                                    <button class="btn" on:click=move |_| ask.set(false)>"Cancel"</button>
+                                </Show>
+                            }
                         })}
                     }.into_any()
                 }}

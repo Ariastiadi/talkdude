@@ -97,7 +97,7 @@ pub fn SettingsDialog() -> impl IntoView {
             <div class="dialog" role="dialog" aria-modal="true" aria-label="Settings" on:click=|ev| ev.stop_propagation()>
                 <div class="dialog-head">
                     <h2>"Settings"</h2>
-                    <button class="icon-btn" aria-label="Close" on:click=move |_| close()>{icons::close()}</button>
+                    <button class="icon-btn" aria-label="Close" data-close="" on:click=move |_| close()>{icons::close()}</button>
                 </div>
                 <div class="tabs" role="tablist">
                     {tab_btn(SettingsTab::Providers, "AI providers")}
@@ -218,7 +218,7 @@ fn Providers() -> impl IntoView {
                                 <button class="prov-row" on:click=move |_| { status.set(None); draft.set(Some(Draft::from_provider(&p2))); }>
                                     <div class="prov-name">{p.name.clone()}</div>
                                     <div class="prov-meta">
-                                        {kind_label(p.kind)} " · " {format!("{} models", p.models.len())} " · "
+                                        {kind_label(p.kind)} " · " {crate::state::count(p.models.len(), "model", "models")} " · "
                                         {if p.has_key { "key saved" } else if p.base_url.starts_with("http://") { "no key needed" } else { "no key" }}
                                     </div>
                                 </button>
@@ -286,7 +286,7 @@ fn Providers() -> impl IntoView {
                         <div class="form-actions">
                             <button class="btn-primary" disabled=move || busy.get() on:click=move |_| save(false)>"Save"</button>
                             <button class="btn" disabled=move || busy.get() on:click=move |_| save(true)>"Test & get models"</button>
-                            <button class="btn" on:click=move |_| { status.set(None); draft.set(None); }>"Back"</button>
+                            <button class="btn" data-close="" on:click=move |_| { status.set(None); draft.set(None); }>"Back"</button>
                             {(has_key && !d.id.is_empty()).then(|| view! {
                                 <button class="btn" disabled=move || busy.get() on:click=move |_| {
                                     draft.update(|x| if let Some(x) = x { x.key.clear() });
@@ -299,7 +299,15 @@ fn Providers() -> impl IntoView {
                                     });
                                 }>"Remove key"</button>
                             })}
-                            <button class="btn danger" on:click=move |_| remove()>{icons::trash()}<span>"Delete"</span></button>
+                            {
+                                let ask = RwSignal::new(false);
+                                view! {
+                                    <Show when=move || ask.get() fallback=move || view! { <button class="btn danger" on:click=move |_| ask.set(true)>{icons::trash()}<span>"Delete"</span></button> }>
+                                        <button class="btn danger" on:click=move |_| { ask.set(false); remove(); }>"Yes, delete"</button>
+                                        <button class="btn" on:click=move |_| ask.set(false)>"Cancel"</button>
+                                    </Show>
+                                }
+                            }
                         </div>
                     </div>
                 }
@@ -363,7 +371,7 @@ fn Device() -> impl IntoView {
                                                         let vf = vf.clone();
                                                         confirm.set(None);
                                                         spawn_local(async move {
-                                                            let _ = bridge::device_delete(&f).await;
+                                                            if let Err(e) = bridge::device_delete(&f).await { c.notify(e); }
                                                             if let Some(v) = vf { let _ = bridge::device_delete(&v).await; }
                                                             c.reload_providers();
                                                         });
@@ -522,17 +530,19 @@ fn Memory() -> impl IntoView {
                     on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.learning = on); c.save_settings(); } />
                 "Learn about me from chats and use what it learned"
             </label>
-            <p class="hint">"You can also say \"save to memory: …\", \"simpan ke memori …\", \"remember that …\" or \"lupakan …\" in any chat. Memory stays on this device."</p>
+            <p class="hint">"In normal chats you can also say \"save to memory: …\", \"simpan ke memori …\", \"remember that …\" or \"lupakan …\" (\"save to memory\" also works with characters). Memory stays on this device."</p>
             <div class="add-row">
                 <input type="text" placeholder="Add something talkdude should know" prop:value=move || new_note.get()
                     on:input=move |ev| new_note.set(event_target_value(&ev))
                     on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Enter" {
                         let t = new_note.get_untracked();
-                        spawn_local(async move { if bridge::note_add(&t).await.is_ok() { new_note.set(String::new()); reload(); } });
+                        if t.trim().is_empty() { return; }
+                        spawn_local(async move { match bridge::note_add(&t).await { Ok(()) => { new_note.set(String::new()); reload(); } Err(e) => c.notify(e) } });
                     } />
                 <button class="btn-primary" on:click=move |_| {
                     let t = new_note.get_untracked();
-                    spawn_local(async move { if bridge::note_add(&t).await.is_ok() { new_note.set(String::new()); reload(); } });
+                    if t.trim().is_empty() { return; }
+                    spawn_local(async move { match bridge::note_add(&t).await { Ok(()) => { new_note.set(String::new()); reload(); } Err(e) => c.notify(e) } });
                 }>{icons::plus()}<span>"Add"</span></button>
             </div>
             <input type="search" class="side-search" placeholder="Search memory" prop:value=move || filter.get() on:input=move |ev| filter.set(event_target_value(&ev)) />
@@ -548,10 +558,10 @@ fn Memory() -> impl IntoView {
                         view! {
                             <div class="note-row">
                                 <input type="text" prop:value=n.text.clone() aria-label="Memory note"
-                                    on:change=move |ev| { let t = event_target_value(&ev); let id = id.clone(); spawn_local(async move { let _ = bridge::note_update(&id, &t).await; reload(); }); } />
+                                    on:change=move |ev| { let t = event_target_value(&ev); let id = id.clone(); spawn_local(async move { if let Err(e) = bridge::note_update(&id, &t).await { c.notify(e); } reload(); }); } />
                                 <button class="icon-btn small" aria-label="Delete memory" on:click=move |_| {
                                     let id = id2.clone();
-                                    spawn_local(async move { let _ = bridge::note_delete(&id).await; reload(); });
+                                    spawn_local(async move { if let Err(e) = bridge::note_delete(&id).await { c.notify(e); } reload(); });
                                 }>{icons::trash()}</button>
                             </div>
                         }
@@ -560,7 +570,7 @@ fn Memory() -> impl IntoView {
             </div>
             <div class="form-actions">
                 <Show when=move || clear_ask.get() fallback=move || view! { <button class="btn" on:click=move |_| clear_ask.set(true)>"Forget everything…"</button> }>
-                    <button class="btn danger" on:click=move |_| { clear_ask.set(false); spawn_local(async move { let _ = bridge::notes_clear().await; reload(); }); }>"Yes, forget everything"</button>
+                    <button class="btn danger" on:click=move |_| { clear_ask.set(false); spawn_local(async move { if let Err(e) = bridge::notes_clear().await { c.notify(e); } reload(); }); }>"Yes, forget everything"</button>
                     <button class="btn" on:click=move |_| clear_ask.set(false)>"Cancel"</button>
                 </Show>
             </div>
@@ -601,14 +611,28 @@ fn Voice() -> impl IntoView {
                                                     view! { <button class="btn-primary" on:click=move |_| { let k = k.clone(); c.settings.update(|s| s.stt_model = k); c.save_settings(); }>"Use"</button> }
                                                 }
                                             </Show>
-                                            <button class="btn" on:click=move |_| {
-                                                let f = f.clone();
-                                                spawn_local(async move {
-                                                    let _ = bridge::stt_unload().await;
-                                                    let _ = bridge::device_delete(&f).await;
-                                                    c.reload_providers();
-                                                });
-                                            }>{icons::trash()}<span>"Remove"</span></button>
+                                            {
+                                                let ask = RwSignal::new(false);
+                                                view! {
+                                                    <Show when=move || ask.get() fallback=move || view! { <button class="btn" on:click=move |_| ask.set(true)>{icons::trash()}<span>"Remove"</span></button> }>
+                                                        {
+                                                            let f = f.clone();
+                                                            view! {
+                                                                <button class="btn danger" on:click=move |_| {
+                                                                    ask.set(false);
+                                                                    let f = f.clone();
+                                                                    spawn_local(async move {
+                                                                        let _ = bridge::stt_unload().await;
+                                                                        if let Err(e) = bridge::device_delete(&f).await { c.notify(e); }
+                                                                        c.reload_providers();
+                                                                    });
+                                                                }>"Remove it"</button>
+                                                                <button class="btn" on:click=move |_| ask.set(false)>"Cancel"</button>
+                                                            }
+                                                        }
+                                                    </Show>
+                                                }
+                                            }
                                         }.into_any()
                                     } else {
                                         let (f, u, k) = (file.clone(), url.clone(), key.clone());
@@ -649,8 +673,8 @@ fn Voice() -> impl IntoView {
                     on:change=move |ev| { if let Ok(v) = event_target_value(&ev).parse::<f32>() { c.settings.update(|s| s.speech_rate = v); c.save_settings(); } } />
             </label>
             <div class="form-actions">
-                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice".into(), "Hi! This is how talkdude sounds in English.")>{icons::speaker()}<span>"Test English"</span></button>
-                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice".into(), "Halo! Begini suara talkdude dalam bahasa Indonesia.")>{icons::speaker()}<span>"Test Indonesian"</span></button>
+                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice-en".into(), "Hi! This is how talkdude sounds in English.")>{icons::speaker()}<span>"Test English"</span></button>
+                <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice-id".into(), "Halo! Begini suara talkdude dalam bahasa Indonesia.")>{icons::speaker()}<span>"Test Indonesian"</span></button>
             </div>
             <p class="hint">"Answers are read with your device's own voices. Tap the speaker under an answer to read it aloud; tap again to stop."</p>
         </div>
@@ -666,7 +690,7 @@ fn Data() -> impl IntoView {
             <p class="hint">{if cfg!(feature = "web") {
                 "Everything stays on this computer, in talkdude's own database inside Edge's private storage."
             } else {
-                "Everything stays on this device: chats in the app's database, keys in the system's key store."
+                "Everything stays on this device: chats in the app's database, keys in the app's own key store (Windows Credential Manager, macOS Keychain, or the app's private storage)."
             }}</p>
             <div class="form-actions">
                 <button class="btn-primary" on:click=move |_| {
@@ -689,7 +713,7 @@ fn Data() -> impl IntoView {
                             };
                             match r {
                                 Ok(sm) => {
-                                    c.notify(format!("Restored {} chats, {} memories, {} characters.", sm.conversations, sm.notes, sm.characters));
+                                    c.notify(format!("Restored {}, {}, {}.", crate::state::count(sm.conversations, "chat", "chats"), crate::state::count(sm.notes, "memory", "memories"), crate::state::count(sm.characters, "character", "characters")));
                                     c.reload_conversations();
                                     c.reload_characters();
                                     c.reload_providers();
@@ -705,7 +729,11 @@ fn Data() -> impl IntoView {
                 <button class="btn" on:click=move |_| {
                     c.settings.update(|s| s.imported_v1 = false);
                     spawn_local(async move {
+                        let before = c.toast.get_untracked();
                         crate::migrate::run(c).await;
+                        if c.toast.get_untracked() == before {
+                            c.notify("Nothing new from talkdude 1 was found on this device.");
+                        }
                         c.reload_conversations();
                         c.reload_providers();
                         c.reload_characters();

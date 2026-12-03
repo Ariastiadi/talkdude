@@ -88,7 +88,19 @@ pub struct Ctx {
     pub selected: RwSignal<HashSet<String>>,
     /// An answer being edited.
     pub editing_reply: RwSignal<Option<String>>,
+    /// Text to put back in the message box (sending failed).
+    pub retry_text: RwSignal<Option<String>>,
+    /// The app could not start (shown instead of everything else).
+    pub fatal: RwSignal<Option<String>>,
+    /// A character page or the character editor is open.
+    pub sheet_open: RwSignal<bool>,
+    pub tools_open: RwSignal<bool>,
     run_counter: RwSignal<u64>,
+}
+
+/// "1 chat", "3 chats".
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 pub fn ctx() -> Ctx {
@@ -135,6 +147,10 @@ impl Ctx {
             selecting: RwSignal::new(false),
             selected: RwSignal::new(HashSet::new()),
             editing_reply: RwSignal::new(None),
+            retry_text: RwSignal::new(None),
+            fatal: RwSignal::new(None),
+            sheet_open: RwSignal::new(false),
+            tools_open: RwSignal::new(false),
             run_counter: RwSignal::new(0),
         }
     }
@@ -163,8 +179,17 @@ impl Ctx {
         spawn_local(async move {
             match bridge::settings().await {
                 Ok(s) => self.settings.set(s),
-                Err(e) => self.notify(e),
+                Err(e) => {
+                    // In the browser version this means the app's storage couldn't start.
+                    if cfg!(feature = "web") {
+                        self.fatal.set(Some(e));
+                        return;
+                    }
+                    self.notify(e)
+                }
             }
+            // Show the window as soon as the theme is known (the rest loads behind it).
+            bridge::show_window().await;
             if !self.settings.with_untracked(|s| s.imported_v1) {
                 crate::migrate::run(self).await;
             }
@@ -186,7 +211,6 @@ impl Ctx {
             self.reload_conversations();
             self.loaded.set(true);
             self.fix_selected_model();
-            bridge::show_window().await;
         });
     }
 
@@ -305,8 +329,13 @@ impl Ctx {
     pub fn delete_selected(self) {
         let ids: Vec<String> = self.selected.get_untracked().into_iter().collect();
         spawn_local(async move {
+            let mut done = 0;
+            let mut error = None;
             for id in &ids {
-                let _ = bridge::conversation_delete(id).await;
+                match bridge::conversation_delete(id).await {
+                    Ok(()) => done += 1,
+                    Err(e) => error = Some(e),
+                }
             }
             if self.current.get_untracked().map(|c| ids.contains(&c)).unwrap_or(false) {
                 self.new_chat();
@@ -314,7 +343,10 @@ impl Ctx {
             self.selected.set(HashSet::new());
             self.selecting.set(false);
             self.reload_conversations();
-            self.notify(format!("Deleted {} chat{}", ids.len(), if ids.len() == 1 { "" } else { "s" }));
+            match error {
+                Some(e) => self.notify(format!("Deleted {done} of {}. {e}", ids.len())),
+                None => self.notify(format!("Deleted {done} chat{}", if done == 1 { "" } else { "s" })),
+            }
         });
     }
 
@@ -447,22 +479,31 @@ impl Ctx {
     pub fn toggle_pin(self, id: String) {
         let pinned = self.conversations.with_untracked(|cs| cs.iter().find(|c| c.id == id).map(|c| c.pinned).unwrap_or(false));
         spawn_local(async move {
-            if bridge::conversation_pin(&id, !pinned).await.is_ok() {
-                self.reload_conversations();
+            match bridge::conversation_pin(&id, !pinned).await {
+                Ok(()) => self.reload_conversations(),
+                Err(e) => self.notify(e),
             }
         });
     }
 
     pub fn rename(self, id: String, title: String) {
         spawn_local(async move {
-            if bridge::conversation_rename(&id, &title).await.is_ok() {
-                self.reload_conversations();
+            match bridge::conversation_rename(&id, &title).await {
+                Ok(()) => self.reload_conversations(),
+                Err(e) => self.notify(e),
             }
         });
     }
 
+    /// Some answer is being written (in any chat).
     pub fn busy(&self) -> bool {
         self.live.with(|l| l.is_some())
+    }
+
+    /// An answer is being written in the chat on screen.
+    pub fn busy_here(&self) -> bool {
+        let cur = self.current.get();
+        self.live.with(|l| l.as_ref().map(|l| l.conversation_id.is_empty() || Some(&l.conversation_id) == cur.as_ref()).unwrap_or(false))
     }
 
     fn ready_model(&self) -> Option<String> {
@@ -477,17 +518,30 @@ impl Ctx {
     }
 
     /// Sends a message in the current conversation (creating one if needed).
-    pub fn send(self, text: String) {
+    /// False when nothing was sent.
+    pub fn send(self, text: String) -> bool {
         let text = text.trim().to_string();
         let atts = self.attachments.get_untracked();
         if atts.iter().any(|a| matches!(a, Attachment::Reading(_))) {
             self.notify("Still reading the attached file…");
-            return;
+            return false;
         }
-        if (text.is_empty() && atts.is_empty()) || self.busy() {
-            return;
+        if text.is_empty() && atts.is_empty() {
+            return false;
         }
-        let Some(model) = self.ready_model() else { return };
+        if self.busy() {
+            if !self.busy_here() {
+                self.notify("Still answering in another chat. Wait a moment or stop it there.");
+            }
+            return false;
+        }
+        let Some(model) = self.ready_model() else { return false };
+        let restore_atts = atts.clone();
+        let restore_text = text.clone();
+        let put_back = move || {
+            self.attachments.set(restore_atts.clone());
+            self.retry_text.set(Some(restore_text.clone()));
+        };
         let images: Vec<Image> = atts.iter().filter_map(|a| if let Attachment::Picture(_, i) = a { Some(i.clone()) } else { None }).collect();
         let files: Vec<FileText> = atts.iter().filter_map(|a| if let Attachment::File(f) = a { Some(f.clone()) } else { None }).collect();
         self.attachments.set(vec![]);
@@ -507,6 +561,7 @@ impl Ctx {
                     }
                     Err(e) => {
                         self.live.set(None);
+                        put_back();
                         self.notify(e);
                         return;
                     }
@@ -531,6 +586,7 @@ impl Ctx {
                 Ok(m) => self.messages.update(|ms| ms.push(m)),
                 Err(e) => {
                     self.live.set(None);
+                    put_back();
                     self.notify(e);
                     return;
                 }
@@ -552,6 +608,7 @@ impl Ctx {
             self.bump(&cid);
             self.answer(cid, model, run, None).await;
         });
+        true
     }
 
     /// Writes the last answer again. The old answer is kept as another version (‹ 1/2 ›).
