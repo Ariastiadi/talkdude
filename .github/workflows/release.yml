@@ -59,7 +59,9 @@ jobs:
 
   build-linux:
     name: Build Linux
-    runs-on: ubuntu-latest
+    # Built on an older Ubuntu on purpose: a Linux app only runs on systems at least
+    # as new as the one it was built on (ubuntu-latest would need Ubuntu 26.04+).
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -67,7 +69,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf cmake clang libclang-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf cmake clang libclang-dev squashfs-tools
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -86,8 +88,8 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             src-tauri/target/
-          key: ${{ runner.os }}-cargo-linux-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-linux-
+          key: ${{ runner.os }}-cargo-linux2404-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-linux2404-
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -107,6 +109,25 @@ jobs:
           cp src-tauri/target/release/bundle/rpm/*.rpm out/talkdude-linux-x86_64.rpm
           cp src-tauri/target/release/bundle/appimage/*.AppImage out/talkdude-linux-amd64.AppImage
           ls -lh out/
+
+      # The AppImage packs WebKit and its libraries; packing them again with the
+      # strongest zstd setting makes the download about 10% smaller (same format).
+      - name: Shrink the AppImage
+        run: |
+          cd out
+          APP=talkdude-linux-amd64.AppImage
+          chmod +x "$APP"
+          OFF=$("./$APP" --appimage-offset)
+          head -c "$OFF" "$APP" > runtime
+          "./$APP" --appimage-extract > /dev/null
+          mksquashfs squashfs-root fs.sqfs -root-owned -noappend -quiet -comp zstd -Xcompression-level 22 -b 1M -no-progress
+          cat runtime fs.sqfs > "$APP.new"
+          chmod +x "$APP.new"
+          # Must still open: the packed files have to come out again.
+          rm -rf squashfs-root && "./$APP.new" --appimage-extract > /dev/null && test -x squashfs-root/AppRun
+          mv "$APP.new" "$APP"
+          rm -rf squashfs-root runtime fs.sqfs
+          ls -lh
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
