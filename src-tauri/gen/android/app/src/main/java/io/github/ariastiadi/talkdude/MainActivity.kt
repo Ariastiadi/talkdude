@@ -1,12 +1,15 @@
 package io.github.ariastiadi.talkdude
 
+import android.graphics.Color
 import android.os.Bundle
+import android.view.View
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 import java.util.Locale
@@ -54,6 +57,24 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     this.webView = webView
     webView.addJavascriptInterface(TtsBridge(), "TalkdudeTTS")
+    webView.addJavascriptInterface(UiBridge(), "TalkdudeUI")
+  }
+
+  /// The screen says whether it is dark, so the system bars match the app's theme
+  /// (which may differ from the phone's).
+  inner class UiBridge {
+    @JavascriptInterface
+    fun setDark(dark: Boolean) {
+      runOnUiThread {
+        val bg = if (dark) Color.BLACK else Color.WHITE
+        window.decorView.setBackgroundColor(bg)
+        findViewById<View>(android.R.id.content)?.setBackgroundColor(bg)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+          isAppearanceLightStatusBars = !dark
+          isAppearanceLightNavigationBars = !dark
+        }
+      }
+    }
   }
 
   private fun notify(id: String?, event: String) {
