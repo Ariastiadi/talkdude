@@ -33,22 +33,51 @@ pub fn run() {
                     .visible(false);
             }
 
-            window_builder
-                .build()
-                .expect("failed to build main window");
+            let window = window_builder.build().expect("failed to build main window");
+
+            // Linux (WebKitGTK) turns the microphone and camera off unless asked.
+            #[cfg(target_os = "linux")]
+            {
+                let _ = window.with_webview(|wv| {
+                    use webkit2gtk::glib::object::Cast;
+                    use webkit2gtk::{PermissionRequestExt, SettingsExt, WebViewExt};
+                    let view = wv.inner();
+                    if let Some(settings) = WebViewExt::settings(&view) {
+                        settings.set_enable_media_stream(true);
+                    }
+                    view.connect_permission_request(|_, req| {
+                        if req.downcast_ref::<webkit2gtk::UserMediaPermissionRequest>().is_some() {
+                            req.allow();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                });
+            }
+
+            // The screen shows the window once its theme is known; if it never
+            // gets that far, show it anyway so the app doesn't seem dead.
+            #[cfg(desktop)]
+            {
+                let w = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if !w.is_visible().unwrap_or(true) {
+                        let _ = w.show();
+                    }
+                });
+            }
+            #[cfg(not(desktop))]
+            let _ = window;
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            llm::llm_list,
+            // The screen only manages model files; loading and chatting go through td_chat.
             llm::llm_delete,
             llm::llm_download,
             llm::llm_cancel_download,
-            llm::llm_import_chunk,
-            llm::llm_load,
-            llm::llm_chat,
-            llm::llm_stop,
-            llm::llm_info,
             app::td_providers,
             app::td_provider_save,
             app::td_provider_delete,

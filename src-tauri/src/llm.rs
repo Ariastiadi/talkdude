@@ -17,7 +17,6 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::mtmd::{mtmd_default_marker, MtmdContext, MtmdContextParams};
-use serde::Serialize;
 
 use crate::llm_core::{self, ChatMessage, GenParams, Loaded, STOP_EPOCH};
 use tauri::ipc::Channel;
@@ -49,33 +48,6 @@ pub fn model_path(app: &AppHandle, file: &str) -> Result<PathBuf, String> {
 }
 
 // === Model files ===
-
-#[derive(Serialize)]
-pub struct ModelFile {
-    file: String,
-    size: u64,
-}
-
-#[tauri::command]
-pub fn llm_list(app: AppHandle) -> Result<Vec<ModelFile>, String> {
-    let mut out = Vec::new();
-    // Clean up leftovers of an interrupted import once per start, never while one runs.
-    let clean = !IMPORTING.load(Ordering::SeqCst) && !CLEANED.swap(true, Ordering::SeqCst);
-    for entry in fs::read_dir(models_dir(&app)?).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        // Leftovers of an interrupted import are useless; downloads keep theirs for resuming.
-        if clean && name.ends_with(".gguf.import") {
-            let _ = fs::remove_file(entry.path());
-            continue;
-        }
-        if name.ends_with(".gguf") {
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            out.push(ModelFile { file: name, size });
-        }
-    }
-    Ok(out)
-}
 
 /// Runs off the main thread: unloading may wait for a reply that is still being written.
 #[tauri::command]
@@ -203,7 +175,10 @@ async fn download_to(
     }
     out.flush().map_err(|e| e.to_string())?;
     drop(out);
-    if total > 0 && written != total {
+    // Without a Content-Length, the known size of the file says whether it is complete.
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let expected = if total > 0 { total } else { expected_size(name).unwrap_or(0) };
+    if expected > 0 && written != expected {
         return Err("Download was incomplete. Tap Download again to continue.".into());
     }
     fs::rename(part, path).map_err(|e| e.to_string())?;
@@ -220,42 +195,6 @@ pub fn llm_cancel_download(file: Option<String>) {
             flag.store(true, Ordering::SeqCst);
         }
     }
-}
-
-static IMPORTING: AtomicBool = AtomicBool::new(false);
-static CLEANED: AtomicBool = AtomicBool::new(false);
-
-/// Appends raw bytes to a model file (used to move models downloaded by the
-/// older WebAssembly engine into native storage without downloading again).
-#[tauri::command]
-pub fn llm_import_chunk(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let file = request
-        .headers()
-        .get("x-file")
-        .and_then(|v| v.to_str().ok())
-        .ok_or("missing file name")?
-        .to_string();
-    let first = request.headers().get("x-first").is_some();
-    let last = request.headers().get("x-last").is_some();
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("expected raw bytes".into());
-    };
-    let path = model_path(&app, &file)?;
-    let part = path.with_extension("gguf.import");
-    IMPORTING.store(!last, Ordering::SeqCst);
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(!first)
-        .truncate(first)
-        .open(&part)
-        .map_err(|e| e.to_string())?;
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    if last {
-        drop(f);
-        fs::rename(&part, &path).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 // === Inference worker ===
@@ -548,4 +487,17 @@ pub fn llm_info() -> serde_json::Value {
         "loaded": LOADED.lock().unwrap().as_ref().and_then(|(p, _)| p.file_name()).map(|f| f.to_string_lossy().to_string()),
         "vision": LOADED.lock().unwrap().as_ref().map(|(_, v)| v.is_some()).unwrap_or(false),
     })
+}
+
+/// The size a known model file should have.
+fn expected_size(file: &str) -> Option<u64> {
+    for m in talkdude_core::device::DEVICE_MODELS {
+        if m.file() == file {
+            return Some(m.size);
+        }
+        if m.vision_file() == Some(file) {
+            return Some(m.vision_size);
+        }
+    }
+    talkdude_app::stt::STT_MODELS.iter().find(|m| m.file == file).map(|m| m.size)
 }
