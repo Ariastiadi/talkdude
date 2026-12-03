@@ -21,7 +21,8 @@ pub fn runnable(lang: &str) -> bool {
 fn math(tex: &str, display: bool) -> String {
     let style = if display { latex2mathml::DisplayStyle::Block } else { latex2mathml::DisplayStyle::Inline };
     match latex2mathml::latex_to_mathml(tex, style) {
-        Ok(m) if !m.contains("PARSE ERROR") => sanitize_mathml(&m),
+        // latex2mathml writes a broken "</mro>" after \big( and friends.
+        Ok(m) if !m.contains("PARSE ERROR") => sanitize_mathml(&m.replace("</mro>", "</mo>")),
         _ => format!(r#"<code class="tex">{}</code>"#, escape(tex)),
     }
 }
@@ -33,6 +34,8 @@ const MATHML_TAGS: &[&str] = &[
 
 fn sanitize_mathml(m: &str) -> String {
     let tag = regex::Regex::new(r#"^</?([a-z]+)((?:\s+[a-z][a-z\-]*="[^"<>&]*")*)\s*/?>"#).expect("regex");
+    // Character references like &lang; or &#x0338; are plain text, so they are safe.
+    let entity = regex::Regex::new(r"^&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,15});").expect("regex");
     let mut out = String::with_capacity(m.len());
     let mut i = 0;
     while i < m.len() {
@@ -49,6 +52,11 @@ fn sanitize_mathml(m: &str) -> String {
                     continue;
                 }
             }
+        }
+        if let Some(e) = entity.find(rest) {
+            out.push_str(e.as_str());
+            i += e.len();
+            continue;
         }
         let ch = rest.chars().next().unwrap_or(' ');
         match ch {
@@ -114,7 +122,9 @@ pub fn render(markdown: &str) -> String {
             Event::InlineMath(t) => Event::Html(CowStr::from(math(&t, false))),
             Event::DisplayMath(t) => Event::Html(CowStr::from(format!("<div class=\"math-block\">{}</div>", math(&t, true)))),
             Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
-                let dest_url = if safe_url(&dest_url) { dest_url } else { CowStr::Borrowed("#") };
+                // Email autolinks keep the bare address; pulldown-cmark adds "mailto:".
+                let ok = link_type == pulldown_cmark::LinkType::Email || safe_url(&dest_url);
+                let dest_url = if ok { dest_url } else { CowStr::Borrowed("#") };
                 Event::Start(Tag::Link { link_type, dest_url, title, id })
             }
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
@@ -165,6 +175,13 @@ mod tests {
         let evil = render("$x < y \\text{<img src=x onerror=alert(1)>}$");
         assert!(!evil.contains("<img"), "{evil}");
         assert!(render("$\\frac{$").contains("tex") || !render("$\\frac{$").contains("<math"));
+        let angles = render("$\\langle v,w\\rangle$ and $\\big(x\\big)$");
+        assert!(!angles.contains("&amp;") && !angles.contains("&lt;/mro"), "{angles}");
+    }
+
+    #[test]
+    fn email_autolinks() {
+        assert!(render("<me@example.com>").contains(r#"href="mailto:me@example.com""#));
     }
 
     #[test]

@@ -201,11 +201,20 @@ pub struct Variant {
     pub thinking: String,
     pub sources: Vec<crate::web::Source>,
     pub error: Option<String>,
+    /// Pictures the AI made for this version.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
 }
 
 impl Message {
     pub fn as_variant(&self) -> Variant {
-        Variant { text: self.text.clone(), thinking: self.thinking.clone(), sources: self.sources.clone(), error: self.error.clone() }
+        Variant {
+            text: self.text.clone(),
+            thinking: self.thinking.clone(),
+            sources: self.sources.clone(),
+            error: self.error.clone(),
+            images: if self.role == Role::Model { self.images.clone() } else { vec![] },
+        }
     }
     /// Shows version `i` (keeps the list).
     pub fn show_variant(&mut self, i: usize) {
@@ -214,6 +223,9 @@ impl Message {
             self.thinking = v.thinking;
             self.sources = v.sources;
             self.error = v.error;
+            if self.role == Role::Model {
+                self.images = v.images;
+            }
             self.variant = i;
         }
     }

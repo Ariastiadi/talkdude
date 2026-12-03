@@ -31,7 +31,9 @@ pub fn relevant_excerpt(text: &str, question: &str, max: usize) -> (String, bool
         return (text.to_string(), false);
     }
     let chars: Vec<char> = text.chars().collect();
-    let chunks: Vec<String> = chars.chunks(900).map(|c| c.iter().collect()).collect();
+    // Small budgets (phones, many files) still get a real piece of every file.
+    let size = 900.min(max.saturating_sub(8).max(50));
+    let chunks: Vec<String> = chars.chunks(size).map(|c| c.iter().collect()).collect();
     let q: std::collections::HashSet<String> = crate::memory::words(question).into_iter().collect();
     let mut scored: Vec<(usize, f64)> = chunks
         .iter()

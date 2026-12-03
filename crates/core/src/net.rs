@@ -211,6 +211,9 @@ pub async fn stream_chat(
             }
             let payloads = parser.finish();
             handle(payloads, &mut decoder, &mut errored, &mut emit);
+            for ev in decoder.finish() {
+                emit(ev);
+            }
             outcome.got_text = decoder.got_text();
             if !errored && !decoder.got_text() {
                 emit(StreamEvent::Error(format!(

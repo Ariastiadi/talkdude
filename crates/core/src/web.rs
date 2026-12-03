@@ -254,7 +254,7 @@ pub fn query_from(text: &str) -> String {
 }
 
 /// How much web text fits a model.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Budget {
     pub results: usize,
     pub page: usize,

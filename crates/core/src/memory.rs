@@ -166,14 +166,31 @@ pub fn stem(w: &str) -> String {
             }
         }
     }
-    if n(&x) > 4 {
+    // Short plurals too: "cats" → "cat".
+    if n(&x) == 4 && x.ends_with('s') && !x.ends_with("ss") && !x.ends_with("us") && !x.ends_with("is") {
+        x.pop();
+    } else if n(&x) > 4 {
         if let Some(s) = x.strip_suffix("ies") {
             x = format!("{s}y");
         } else {
-            for suf in ["ing", "ed", "es", "s"] {
-                if let Some(s) = x.strip_suffix(suf) {
-                    x = s.to_string();
-                    break;
+            // "watches" → "watch", but "likes" → "like" (not "lik").
+            let es = ["sses", "xes", "zes", "ches", "shes"].iter().any(|e| x.ends_with(e));
+            if es {
+                x.truncate(x.len() - 2);
+            } else if x.ends_with('s') && !x.ends_with("ss") {
+                x.pop();
+            } else {
+                for suf in ["ing", "ed"] {
+                    if let Some(s) = x.strip_suffix(suf) {
+                        x = s.to_string();
+                        // "liked"/"liking" → "like", "named" → "name" (short consonant-vowel-consonant stems).
+                        let c: Vec<char> = x.chars().collect();
+                        let vowel = |ch: char| "aeiou".contains(ch);
+                        if c.len() == 3 && !vowel(c[0]) && vowel(c[1]) && !vowel(c[2]) && !"wxy".contains(c[2]) {
+                            x.push('e');
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -284,18 +301,36 @@ pub fn best_match(notes: &[Note], query: &str) -> Option<String> {
         return None;
     }
     let mut best: Option<(String, f64)> = None;
-    for n in notes {
-        let nw = words(&n.text);
+    // Deleting the wrong note is worse than asking again, so the match must be clear:
+    // most of the request's words, and at least two of them when it has two or more.
+    // A name (a capitalised word like a city) that only one note has is clear enough on its own.
+    let sets: Vec<HashSet<String>> = notes.iter().map(|n| words(&n.text).into_iter().collect()).collect();
+    let names: Vec<HashSet<String>> = notes
+        .iter()
+        .map(|n| {
+            n.text
+                .split(|c: char| !c.is_alphanumeric())
+                .skip(1)
+                .filter(|w| w.chars().next().map(|c| c.is_uppercase()).unwrap_or(false))
+                .flat_map(words)
+                .collect()
+        })
+        .collect();
+    let only_in_one = |w: &String| sets.iter().filter(|s| s.contains(w)).count() == 1;
+    let need = if q.len() >= 2 { 2 } else { 1 };
+    for ((n, nw), nm) in notes.iter().zip(&sets).zip(&names) {
         if nw.is_empty() {
             continue;
         }
-        let hit = nw.iter().filter(|w| q.contains(*w)).count();
-        let score = hit as f64 / q.len().min(nw.len()) as f64;
-        if hit > 0 && best.as_ref().map(|b| score > b.1).unwrap_or(true) {
+        let hits: Vec<&String> = q.iter().filter(|w| nw.contains(*w)).collect();
+        let hit = hits.len();
+        let score = hit as f64 / q.len() as f64;
+        let clear = (hit >= need && score >= 0.6) || (q.len() <= 3 && hits.iter().any(|w| nm.contains(*w) && only_in_one(w)));
+        if clear && best.as_ref().map(|b| score > b.1).unwrap_or(true) {
             best = Some((n.id.clone(), score));
         }
     }
-    best.filter(|b| b.1 >= 0.5).map(|b| b.0)
+    best.map(|b| b.0)
 }
 
 /// The notes most relevant to `query` (BM25-like word weights, topics, recency, use).
@@ -434,6 +469,20 @@ mod tests {
         assert_eq!(plan_add(&notes, "The user likes jazz"), AddPlan::New);
         assert_eq!(best_match(&notes, "my cats"), Some("a".into()));
         assert_eq!(best_match(&notes, "football"), None);
+        let jazz = vec![
+            note("j1", "The user likes jazz"),
+            note("j2", "The user plays jazz piano"),
+            note("b", "The user works at a bank"),
+        ];
+        assert_eq!(best_match(&jazz, "that I like jazz"), Some("j1".into()));
+        assert_eq!(best_match(&jazz, "my work schedule"), None);
+        let city = vec![note("c", "The user lives in Bandung"), note("k", "The user likes kopi")];
+        assert_eq!(best_match(&city, "my address in Bandung"), Some("c".into()));
+        assert_eq!(stem("likes"), "like");
+        assert_eq!(stem("watches"), "watch");
+        assert_eq!(stem("named"), "name");
+        assert_eq!(stem("working"), "work");
+        assert_eq!(best_match(&notes, "my cat's name"), Some("a".into()));
     }
 
     #[test]

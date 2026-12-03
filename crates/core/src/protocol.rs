@@ -40,13 +40,18 @@ fn is_image(img: &Image) -> bool {
 
 /// Gemini/Gemma models that stream their thinking when asked.
 pub fn gemini_thinks(model: &str) -> bool {
-    model.starts_with("gemini-2.5") || model.starts_with("gemini-3") || model.starts_with("gemma-4")
+    (model.starts_with("gemini-2.5") || model.starts_with("gemini-3") || model.starts_with("gemma-4"))
+        && !model.contains("image")
+        && !model.contains("tts")
 }
 
 /// Thinking set by level (Gemini 3, Gemma 4) rather than a token budget.
 pub fn gemini_levels(model: &str) -> &'static [&'static str] {
     if model.starts_with("gemma-4") {
         &["high"]
+    } else if model.starts_with("gemini-3") && model.contains("-pro") {
+        // Gemini 3 Pro only takes low or high.
+        &["low", "high"]
     } else if model.starts_with("gemini-3") {
         &["low", "medium", "high"]
     } else {
@@ -71,7 +76,9 @@ fn gemini_thinking(model: &str, opts: &GenOptions) -> Option<Value> {
     let levels = gemini_levels(model);
     if !levels.is_empty() {
         if !opts.think {
-            return Some(json!({ "thinkingLevel": "minimal" }));
+            // "minimal" only exists on Gemini 3 Flash models; the rest get their lowest level.
+            let low = if model.starts_with("gemini-3") && !model.contains("-pro") { "minimal" } else { levels[0] };
+            return Some(json!({ "thinkingLevel": low }));
         }
         let level = if levels.contains(&opts.thinking_level.as_str()) { opts.thinking_level.as_str() } else { levels[levels.len() - 1] };
         return Some(json!({ "includeThoughts": true, "thinkingLevel": level }));
@@ -162,9 +169,30 @@ pub fn build_request(
             if !system.is_empty() {
                 messages.push(json!({ "role": "system", "content": system }));
             }
+            // Many chat templates (vLLM, llama.cpp, LM Studio) need user/assistant to alternate.
+            let mut merged: Vec<(&str, String, Vec<&Image>)> = Vec::new();
             for t in turns {
                 let role = if t.role == Role::Model { "assistant" } else { "user" };
-                let pics: Vec<&Image> = t.images.iter().filter(|i| is_image(i)).collect();
+                let pics: Vec<&Image> =
+                    if t.role == Role::User { t.images.iter().filter(|i| is_image(i)).collect() } else { vec![] };
+                if t.text.is_empty() && pics.is_empty() {
+                    continue;
+                }
+                match merged.last_mut() {
+                    Some(last) if last.0 == role => {
+                        if !t.text.is_empty() {
+                            if !last.1.is_empty() {
+                                last.1.push_str("\n\n");
+                            }
+                            last.1.push_str(&t.text);
+                        }
+                        last.2.extend(pics);
+                    }
+                    _ => merged.push((role, t.text.clone(), pics)),
+                }
+            }
+            for (role, text, pics) in merged {
+                let t = Turn { role: if role == "assistant" { Role::Model } else { Role::User }, text, images: vec![] };
                 if t.role == Role::User && !pics.is_empty() {
                     let mut content = Vec::new();
                     if !t.text.is_empty() {
@@ -306,6 +334,9 @@ pub struct Decoder {
     output_tokens: u64,
     provider_name: String,
     got_text: bool,
+    /// Some OpenAI-compatible servers (Groq Qwen 3, DeepSeek R1 on Ollama) put
+    /// <think>…</think> inside the answer text.
+    think: crate::device::ThinkSplitter,
 }
 
 impl Decoder {
@@ -316,6 +347,26 @@ impl Decoder {
     /// True once any answer text arrived.
     pub fn got_text(&self) -> bool {
         self.got_text
+    }
+
+    fn pieces(&mut self, pieces: Vec<crate::device::Piece>) -> Vec<StreamEvent> {
+        pieces
+            .into_iter()
+            .filter_map(|p| match p {
+                crate::device::Piece::Text(t) if !t.is_empty() => {
+                    self.got_text = true;
+                    Some(StreamEvent::Text(t))
+                }
+                crate::device::Piece::Thinking(t) if !t.is_empty() => Some(StreamEvent::Thinking(t)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whatever was held back at the end of the stream.
+    pub fn finish(&mut self) -> Vec<StreamEvent> {
+        let pieces = self.think.finish();
+        self.pieces(pieces)
     }
 
     pub fn decode(&mut self, data: &str) -> Vec<StreamEvent> {
@@ -420,8 +471,8 @@ impl Decoder {
                         out.push(StreamEvent::Thinking(r.to_string()));
                     }
                     if let Some(c) = delta["content"].as_str().filter(|c| !c.is_empty()) {
-                        self.got_text = true;
-                        out.push(StreamEvent::Text(c.to_string()));
+                        let pieces = self.think.push(c);
+                        out.extend(self.pieces(pieces));
                     }
                 }
                 if let Some(u) = j.get("usage").filter(|u| u.is_object()) {
@@ -627,6 +678,15 @@ mod tests {
 
     #[test]
     fn ollama_without_key_has_no_auth_header() {
+        let two = vec![
+            Turn { role: Role::Model, text: "Hello!".into(), images: vec![] },
+            Turn { role: Role::User, text: "a".into(), images: vec![] },
+            Turn { role: Role::User, text: "b".into(), images: vec![] },
+        ];
+        let r = build_request(ProviderKind::Openai, "http://localhost:11434/v1", "", "llama3.2", "", &two, None, &GenOptions::default());
+        let b: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(b["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(b["messages"][1]["content"], "a\n\nb");
         let r = build_request(ProviderKind::Openai, "http://localhost:11434/v1", "", "llama3.2", "", &turns(), None, &GenOptions::default());
         assert!(!r.headers.iter().any(|(k, _)| k == "Authorization"));
         let b: Value = serde_json::from_str(&r.body).unwrap();
@@ -681,6 +741,12 @@ mod tests {
         assert_eq!(d.decode("[DONE]"), vec![]);
         assert_eq!(d.decode(r#"{"error":{"message":"bad"}}"#), vec![StreamEvent::Error("Groq: bad".into())]);
         let u = d.decode(r#"{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#);
+        // <think> inside the answer text goes to the thinking box.
+        let mut q = Decoder::new(ProviderKind::Openai, "Groq");
+        let mut ev = q.decode(r#"{"choices":[{"delta":{"content":"<thi"}}]}"#);
+        ev.extend(q.decode(r#"{"choices":[{"delta":{"content":"nk>plan</think>\n\nHi"}}]}"#));
+        ev.extend(q.finish());
+        assert_eq!(ev, vec![StreamEvent::Thinking("plan".into()), StreamEvent::Text("Hi".into())]);
         assert_eq!(u, vec![StreamEvent::Usage(Usage { prompt_tokens: 3, output_tokens: 4, total_tokens: 7 })]);
     }
 
@@ -744,6 +810,12 @@ mod tests {
         let b: Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(b["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
         assert!(b.get("tools").is_none() && b.get("safetySettings").is_none());
+        // Gemini 3 Pro has no "minimal" level and no "medium".
+        let r = build_request(ProviderKind::Gemini, "https://g/v1beta", "K", "gemini-3-pro-preview", "", &turns(), None, &opts);
+        let b: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(b["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+        assert_eq!(gemini_levels("gemini-3.1-pro-preview"), &["low", "high"]);
+        assert!(!gemini_thinks("gemini-2.5-flash-image"));
         let mut d = Decoder::new(ProviderKind::Gemini, "Gemini");
         let ev = d.decode(r#"{"candidates":[{"content":{"parts":[{"executableCode":{"language":"PYTHON","code":"print(2+2)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"4\n"}},{"inlineData":{"mimeType":"image/png","data":"AAA"}}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://a.example","title":"A"}}]}}]}"#);
         assert!(matches!(&ev[0], StreamEvent::Text(t) if t.contains("```python\nprint(2+2)")));
