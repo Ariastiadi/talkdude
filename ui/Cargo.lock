@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "talkdude-core"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "base64",
  "latex2mathml",
@@ -1441,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "talkdude-ui"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "base64",
  "console_error_panic_hook",

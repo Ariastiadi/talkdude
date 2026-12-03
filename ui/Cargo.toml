@@ -1,6 +1,6 @@
 [package]
 name = "talkdude-ui"
-version = "2.0.3"
+version = "2.0.4"
 description = "talkdude screen, written in Rust (Leptos) and compiled to WebAssembly"
 edition = "2021"
 license = "GPL-3.0-or-later"
@@ -27,7 +27,7 @@ web-sys = { version = "0.3", features = [
   "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "AudioContext", "AudioContextOptions",
   "AudioContextState", "BaseAudioContext", "AudioNode", "AudioParam", "GainNode", "ScriptProcessorNode",
   "AudioProcessingEvent", "AudioBuffer", "MediaStreamAudioSourceNode", "AudioDestinationNode",
-  "History", "NodeList", "Location", "Worker", "MessageEvent", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlVideoElement", "HtmlMediaElement",
+  "History", "NodeList", "Location", "ErrorEvent", "Worker", "MessageEvent", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlVideoElement", "HtmlMediaElement",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
