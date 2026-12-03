@@ -6,7 +6,7 @@ use talkdude_core::characters::{Character, Persona};
 use talkdude_core::memory::Note;
 use talkdude_core::{Conversation, Message, Provider};
 
-use crate::settings::{check_base_url, load_settings, save_settings};
+use crate::settings::{check_base_url, load_settings, save_settings, Settings};
 use crate::store::{now_ms, Store};
 
 #[derive(Serialize, Deserialize, Default)]
@@ -23,6 +23,8 @@ pub struct Backup {
     pub system_prompt: String,
     /// Providers without their keys.
     pub providers: Vec<Provider>,
+    /// Preferences and the user's own instructions (no keys in here).
+    pub settings: Option<Settings>,
 }
 
 pub fn make_backup(s: &Store) -> rusqlite::Result<Backup> {
@@ -41,6 +43,7 @@ pub fn make_backup(s: &Store) -> rusqlite::Result<Backup> {
         characters: s.stored_characters()?,
         persona: s.setting("persona")?.and_then(|v| serde_json::from_str(&v).ok()),
         system_prompt: load_settings(s).system_prompt,
+        settings: Some(load_settings(s)),
         providers: s
             .providers()?
             .into_iter()
@@ -103,8 +106,26 @@ pub fn restore(s: &Store, b: Backup) -> rusqlite::Result<RestoreSummary> {
     let mut st = load_settings(s);
     if st.system_prompt.trim().is_empty() && !b.system_prompt.trim().is_empty() {
         st.system_prompt = b.system_prompt.clone();
-        save_settings(s, &st)?;
     }
+    if let Some(from) = &b.settings {
+        // Preferences come back; what belongs to this device (the chosen model,
+        // the move from talkdude 1) stays. Instructions are added, not replaced.
+        let mut instructions = st.instructions.clone();
+        for i in &from.instructions {
+            if !instructions.iter().any(|x| x.id == i.id || x.text.trim() == i.text.trim()) {
+                instructions.push(i.clone());
+            }
+        }
+        let keep = st.clone();
+        st = from.clone();
+        st.selected_model = keep.selected_model;
+        st.imported_v1 = keep.imported_v1;
+        if st.system_prompt.trim().is_empty() {
+            st.system_prompt = keep.system_prompt;
+        }
+        st.instructions = instructions;
+    }
+    save_settings(s, &st)?;
     Ok(sum)
 }
 
@@ -153,6 +174,10 @@ mod tests {
         })
         .unwrap();
         a.put_note(&Note { id: "n".into(), text: "likes kopi".into(), created: 1, updated: 1, uses: 0 }).unwrap();
+        let mut st = load_settings(&a);
+        st.instructions.push(crate::settings::Instruction { id: "i1".into(), text: "Answer in Indonesian".into(), on: true });
+        st.theme = "dark".into();
+        save_settings(&a, &st).unwrap();
         let b = make_backup(&a).unwrap();
         let json = serde_json::to_string(&b).unwrap();
         assert!(!json.contains("apiKey"));
@@ -160,8 +185,12 @@ mod tests {
         let sum = restore(&fresh, serde_json::from_str(&json).unwrap()).unwrap();
         assert_eq!(sum, RestoreSummary { conversations: 1, notes: 1, characters: 0 });
         assert_eq!(fresh.messages(&c.id).unwrap()[0].text, "hello");
+        let st = load_settings(&fresh);
+        assert_eq!(st.instructions.len(), 1);
+        assert_eq!(st.theme, "dark");
         // Twice is safe.
         let again = restore(&fresh, serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(load_settings(&fresh).instructions.len(), 1);
         assert_eq!(again.notes, 0);
         assert_eq!(fresh.messages(&c.id).unwrap().len(), 1);
     }

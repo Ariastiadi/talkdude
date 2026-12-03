@@ -6,6 +6,7 @@ use std::cell::RefCell;
 
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
+use boa_engine::context::ContextBuilder;
 use boa_engine::{js_string, Context, JsResult, JsValue, NativeFunction, Source};
 
 thread_local! {
@@ -46,10 +47,20 @@ pub struct RunResult {
     pub error: Option<String>,
 }
 
+/// How many engine steps one Run may take (a few seconds of work). Counted across
+/// all function calls, so nested endless loops stop too.
+pub const STEP_BUDGET: usize = 1_000_000_000;
+
 /// Runs JavaScript and returns what it printed (and the last value).
 pub fn run_js(code: &str) -> RunResult {
+    run_js_with(code, STEP_BUDGET)
+}
+
+pub fn run_js_with(code: &str, budget: usize) -> RunResult {
     OUT.with(|o| o.borrow_mut().clear());
-    let mut ctx = Context::default();
+    let Ok(mut ctx) = ContextBuilder::new().instructions_remaining(budget).build() else {
+        return RunResult { output: String::new(), error: Some("JavaScript could not start.".into()) };
+    };
     ctx.runtime_limits_mut().set_loop_iteration_limit(20_000_000);
     ctx.runtime_limits_mut().set_recursion_limit(2_000);
     ctx.runtime_limits_mut().set_stack_size_limit(10_000);
@@ -77,6 +88,11 @@ pub fn run_js(code: &str) -> RunResult {
                 .try_native(&mut ctx)
                 .map(|n| n.to_string())
                 .unwrap_or_else(|_| e.to_string());
+            let msg = if msg.contains("NoInstructionsRemain") || msg.contains("instruction budget") {
+                "The code ran too long and was stopped.".to_string()
+            } else {
+                msg
+            };
             RunResult { output: output.trim_end().to_string(), error: Some(msg) }
         }
     }
@@ -104,5 +120,16 @@ mod tests {
         let r = run_js("function f(){ return f(); } f();");
         assert!(r.error.is_some(), "endless recursion must stop");
         assert!(run_js("typeof fetch + typeof require + typeof process").output == "undefinedundefinedundefined");
+        // Nested loops reset Boa's loop limit; the step budget still stops them.
+        let r = run_js_with("function f(){for(let i=0;i<1e7;i++);} for(let j=0;j<1e7;j++) f();", 5_000_000);
+        assert_eq!(r.error.as_deref(), Some("The code ran too long and was stopped."));
+    }
+
+    #[test]
+    #[ignore]
+    fn step_speed() {
+        let t = std::time::Instant::now();
+        let r = run_js_with("function f(){for(let i=0;i<1e6;i++);} for(;;) f();", 100_000_000);
+        eprintln!("100M steps: {:?} {:?}", t.elapsed(), r.error);
     }
 }

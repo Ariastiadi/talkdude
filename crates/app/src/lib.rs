@@ -293,11 +293,20 @@ impl<H: Host> App<H> {
         self.with_store(|s| {
             let mut m = s.message(message_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             if index < m.variants.len() {
-                let cur = m.as_variant();
+                // Answers saved before versions kept their pictures: leave those where they are.
+                let legacy = m.variants.iter().all(|v| v.images.is_empty());
+                let pictures = m.images.clone();
+                let mut cur = m.as_variant();
+                if legacy {
+                    cur.images.clear();
+                }
                 if let Some(slot) = m.variants.get_mut(m.variant) {
                     *slot = cur;
                 }
                 m.show_variant(index);
+                if legacy {
+                    m.images = pictures;
+                }
                 s.update_answer(&m)?;
             }
             Ok(m)
@@ -465,9 +474,10 @@ impl<H: Host> App<H> {
         if v["version"].as_u64() == Some(1) || v["settings"].is_array() {
             let imported = self.with_store_mut(|s| s.transaction(|s| migrate::import(s, &v)))?;
             // talkdude 1 backups may carry keys; never replace a key that is already set.
+            // The chats are already in; a key that can't be stored doesn't undo that.
             for (id, key) in &imported.keys {
                 if !self.host.has_secret(id) {
-                    self.host.set_secret(id, key)?;
+                    let _ = self.host.set_secret(id, key);
                 }
             }
             return Ok(RestoreSummary {

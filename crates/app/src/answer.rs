@@ -459,7 +459,15 @@ impl<H: Host> App<H> {
                             if gen.web_search && !can_search {
                                 gen.web_search = false;
                                 let mut found = sources.clone();
-                                let blocks = search_web(&self.client, &user_text, budget, &mut found, &send).await;
+                                let mut blocks = Vec::new();
+                                let mut stop = cancel.clone();
+                                tokio::select! {
+                                    b = search_web(&self.client, &user_text, budget, &mut found, &send) => blocks = b,
+                                    _ = stop.wait_for(|c| *c) => {},
+                                }
+                                if *cancel.borrow() {
+                                    break;
+                                }
                                 if !blocks.is_empty() {
                                     system = format!("{system}\n\n{}\n\n{}", blocks.join("\n\n"), web::WEB_RULES);
                                 }
