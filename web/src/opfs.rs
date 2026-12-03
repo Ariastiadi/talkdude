@@ -94,11 +94,28 @@ pub async fn delete(name: &str) -> Result<(), String> {
         return Err("Invalid model file name".into());
     }
     let dir = models_dir().await?;
-    let _ = JsFuture::from(dir.remove_entry(name)).await;
+    // A download that is stopping may still hold the file for a moment.
+    let mut removed = false;
+    for _ in 0..15 {
+        match JsFuture::from(dir.remove_entry(name)).await {
+            Ok(_) => {
+                removed = true;
+                break;
+            }
+            Err(e) => {
+                let missing = js_sys::Reflect::get(&e, &"name".into()).ok().and_then(|n| n.as_string()).as_deref() == Some("NotFoundError");
+                if missing {
+                    removed = true;
+                    break;
+                }
+                talkdude_core::net::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
+    }
     SIZES.with(|s| {
         s.borrow_mut().remove(name);
     });
-    Ok(())
+    if removed { Ok(()) } else { Err("The model file is still in use. Try again in a moment.".into()) }
 }
 
 /// Reads a whole file.

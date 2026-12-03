@@ -63,7 +63,7 @@ fn post_channel(id: f64, data: JsValue) {
 async fn start() -> Result<(), String> {
     sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&sqlite_wasm_vfs::sahpool::OpfsSAHPoolCfg::default(), true)
         .await
-        .map_err(|e| format!("The browser's storage could not be opened ({e:?})."))?;
+        .map_err(|e| format!("The browser's storage could not be opened. If talkdude is already open in another window or tab, close it and try again. ({e:?})"))?;
     let store = Store::open(std::path::Path::new("talkdude.db")).map_err(|e| e.to_string())?;
     let keys = rusqlite::Connection::open("keys.db").map_err(|e| e.to_string())?;
     opfs::scan().await;
@@ -175,6 +175,8 @@ async fn handle(cmd: &str, a: &JsValue) -> Result<JsValue, String> {
         }
         "llm_delete" => {
             let file: String = arg(a, "file")?;
+            // A download of this file stops first (it holds the file open).
+            CANCELLED.with(|c| c.borrow_mut().insert(file.clone()));
             app.host.unload(&file).await;
             if STT_MODELS.iter().any(|m| m.file == file) {
                 STT.with(|s| *s.borrow_mut() = None);
@@ -206,7 +208,19 @@ async fn download(app: &WebApp, url: &str, file: &str, ch: Option<f64>) -> Resul
         let resp = req.send().await.map_err(|_| "Could not connect to Hugging Face. Check your internet connection.".to_string())?;
         let status = resp.status().as_u16();
         if status == 416 {
-            return Ok(have); // already complete
+            // "bytes */N": the whole file is N bytes long.
+            let total = resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit('/').next())
+                .and_then(|n| n.trim().parse::<u64>().ok());
+            if total == Some(have) {
+                return Ok(have); // already complete
+            }
+            // The stored part is no use (larger than the file, or the file changed): start over.
+            h.truncate_with_f64(0.0).map_err(|_| "storage error".to_string())?;
+            return Err("The download had to start over. Tap Download again.".into());
         }
         if !(200..300).contains(&status) {
             return Err(format!("Download failed (HTTP {status})."));
@@ -219,7 +233,7 @@ async fn download(app: &WebApp, url: &str, file: &str, ch: Option<f64>) -> Resul
         let mut last_report = 0u64;
         while let Some(chunk) = stream.next().await {
             if CANCELLED.with(|c| c.borrow().contains(file)) {
-                return Err("Download stopped.".into());
+                return Err("Download cancelled.".into());
             }
             let chunk = chunk.map_err(|_| "The download was cut off. Try again to continue.".to_string())?;
             opfs::write_at(&h, have, &chunk)?;
@@ -268,12 +282,24 @@ async fn transcribe(audio: &str, model: &str, language: &str) -> Result<String, 
         STT.with(|s| *s.borrow_mut() = Some((m.key, l)));
     }
     let epoch = STT_EPOCH.with(|e| *e.borrow());
-    STT.with(|s| {
-        let mut g = s.borrow_mut();
-        let (_, l) = g.as_mut().ok_or("Voice model not loaded.")?;
-        let cancelled = || STT_EPOCH.with(|e| *e.borrow()) != epoch;
-        stt::transcribe(l, &pcm, language, &cancelled)
-    })
+    let cancelled = || STT_EPOCH.with(|e| *e.borrow()) != epoch;
+    // One 30-second piece at a time, letting other messages (like Stop) through in between.
+    let mut parts: Vec<String> = Vec::new();
+    for piece in pcm.chunks(30 * 16_000) {
+        if cancelled() {
+            return Ok(String::new());
+        }
+        let text = STT.with(|s| {
+            let mut g = s.borrow_mut();
+            let (_, l) = g.as_mut().ok_or("Voice model not loaded.".to_string())?;
+            stt::transcribe(l, piece, language, &cancelled)
+        })?;
+        if !text.trim().is_empty() {
+            parts.push(text.trim().to_string());
+        }
+        talkdude_core::net::sleep(std::time::Duration::from_millis(0)).await;
+    }
+    Ok(parts.join(" "))
 }
 
 fn on_message(e: web_sys::MessageEvent) {
