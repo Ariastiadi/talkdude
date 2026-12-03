@@ -15,6 +15,8 @@
 
 ---
 
+> **New in 2.0.2:** a full review fixed about 60 problems: Gemini 3 Pro works, Google search sources stay with the answer, Back on Android and Escape close the window on top instead of leaving the app, answers can be selected and copied, "forget …" removes the right memory, runaway JavaScript in Run stops by itself, backups now include your settings and instructions, the microphone and camera work on Linux, and more.
+>
 > **New in 2.0: rebuilt in Rust, safer.** The whole app (screen and engine) is now written in Rust. Your API keys are kept in the system's key store (Windows Credential Manager, macOS Keychain, Android's private app storage) and never reach the screen; all requests to AI providers go through the app's Rust core; answers are shown with strict safety rules, so text from an AI or a web page can't run code. Your chats, providers, keys, memory and characters from talkdude 1 are moved over automatically on the first start.
 >
 > Voice comes along too: speak instead of typing, hands-free voice chat and answers read aloud. Speech recognition is now Whisper running in Rust on your device.
@@ -43,7 +45,7 @@ Your chats are stored only on your device. talkdude has no server of its own.
 - **Works with no key at all.** Download a model once in Settings → On-device AI, then chat as much as you like, even in airplane mode: Qwen 3.5 0.8B (580 MB), 2B (1.4 GB) or 4B (3 GB), Qwen 2.5 0.5B / 1.5B, or Llama 3.2 1B. Downloads that get cut off continue where they stopped.
 - **The built-in AI can see.** Add picture support to a Qwen 3.5 model (one extra download) and attach a photo, fully offline. Qwen 3.5 can also **Think** before answering.
 - **Many providers in one model picker.** Gemini and Gemma, Claude, OpenAI, Groq, OpenRouter (free models), DeepSeek, Mistral, Ollama, or any OpenAI-compatible server.
-- **Memory, like ChatGPT, Gemini and Claude.** talkdude learns what you tell it about yourself and you can say it out loud: *“save to memory: I live in Bandung”*, *“ingat ya, aku suka kopi”*, *“forget that”*. The relevant notes go to the AI in every chat. See, search, edit or delete everything in Settings → Memory.
+- **Memory, like ChatGPT, Gemini and Claude.** talkdude learns what you tell it about yourself and you can say it out loud: *“save to memory: I live in Bandung”*, *“ingat ya, aku suka kopi”*, *“lupakan soal kopi”*. The relevant notes go to the AI in every chat. See, search, edit or delete everything in Settings → Memory.
 - **Files, links and web search for every AI.** Attach pictures, PDF, Word (.docx), text and code files; they are read on your device. Links in your message are opened, and **Tools → Web search** searches DuckDuckGo (with DuckDuckGo Lite and Wikipedia as backups); Gemini searches Google itself. Answers list their sources.
 - **Tools under the message box.** Web search, **Think first** (with Low / Medium / High for Gemini 3), Gemini **code execution** (it writes and runs Python to work things out), and your own instructions, each switched on with one tap.
 - **Keeps going.** When a model hits its limit, another of your models answers (you can turn this off). The Gemini content filter can be switched off in Settings (18+).
@@ -59,9 +61,9 @@ Your chats are stored only on your device. talkdude has no server of its own.
 ## Privacy and security
 
 - Chats, characters, memory and settings are stored on your device in the app's own database. There is no talkdude account or server.
-- API keys are stored by the Rust side of the app (Windows Credential Manager, macOS Keychain, or private app storage on Android and Linux). The screen can save or remove a key but can never read it back.
+- API keys are stored by the Rust side of the app (Windows Credential Manager, macOS Keychain, or private app storage on Android and Linux). The screen can save or remove a key but can never read it back. On Android the keys are left out of phone backups and phone-to-phone transfers. (The Edge version keeps keys in the browser's private storage for the talkdude extension.)
 - The screen runs with a strict Content Security Policy and only talks to the app itself; answers are rendered with raw HTML switched off and only http(s) links allowed. Servers on the internet must use https:// (http:// only for this device or your home network, e.g. Ollama).
-- On-device models run entirely on your device. After the one-time download from Hugging Face, nothing you type leaves the device.
+- On-device models run entirely on your device. After the one-time download from Hugging Face, nothing you type leaves the device, except links you paste into a message: talkdude opens those to read them.
 - When you use a cloud provider, your messages go straight from the app to that provider with your own key, under that provider's privacy policy.
 - Voice input never leaves your device: Whisper turns it into text on the device and only the text goes to the AI you chose. The microphone is on only while the mic button or voice chat is active.
 - Web search is off until you switch it on. When on, the words you search for are sent to DuckDuckGo (or Wikipedia); Gemini models search with Google instead.
@@ -125,7 +127,7 @@ talkdude is written in Rust:
 - `src-tauri`: the app for Android, Windows, macOS and Linux ([Tauri v2](https://v2.tauri.app/), key store, on-device AI with [llama.cpp](https://github.com/ggml-org/llama.cpp)).
 - `web/`: the Edge version's backend, running in a worker (SQLite in the browser's private storage, on-device AI with [candle](https://github.com/huggingface/candle)). `windows-edge/` packs it as an Edge extension with an installer.
 
-You need [Rust](https://www.rust-lang.org/) with the `wasm32-unknown-unknown` target, [Trunk](https://trunkrs.dev/), [Bun](https://bun.sh/) (for the Tauri CLI), clang (for SQLite in the Edge version) and, for Android, the Android SDK and NDK.
+You need [Rust](https://www.rust-lang.org/) with the `wasm32-unknown-unknown` target, [Trunk](https://trunkrs.dev/), [Bun](https://bun.sh/) (for the Tauri CLI), CMake and LLVM/clang (for llama.cpp, and SQLite in the Edge version), the [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your platform and, for Android, the Android SDK and NDK. Android release builds are signed when `src-tauri/gen/android/keystore.properties` (or the `ANDROID_KEYSTORE_*` variables) is present; without it the APK is built unsigned.
 
 ```bash
 rustup target add wasm32-unknown-unknown && cargo install trunk
