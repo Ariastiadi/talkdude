@@ -15,6 +15,8 @@
 
 ---
 
+> **New in 2.0.3:** a smaller download (about 1 MB less for Android, a third less for the Edge version) with the same speed, and the character editor asks before throwing away unsaved changes.
+>
 > **New in 2.0.2:** a full review fixed about 60 problems: Gemini 3 Pro works, Google search sources stay with the answer, Back on Android and Escape close the window on top instead of leaving the app, answers can be selected and copied, "forget …" removes the right memory, runaway JavaScript in Run stops by itself, backups now include your settings and instructions, the microphone and camera work on Linux, and more.
 >
 > **New in 2.0: rebuilt in Rust, safer.** The whole app (screen and engine) is now written in Rust. Your API keys are kept in the system's key store (Windows Credential Manager, macOS Keychain, Android's private app storage) and never reach the screen; all requests to AI providers go through the app's Rust core; answers are shown with strict safety rules, so text from an AI or a web page can't run code. Your chats, providers, keys, memory and characters from talkdude 1 are moved over automatically on the first start.
