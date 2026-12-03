@@ -87,7 +87,20 @@ pub fn add(c: Ctx, files: web_sys::FileList) {
             list.push(f);
         }
     }
-    let pictures = c.attachments.with_untracked(|a| a.iter().filter(|x| matches!(x, Attachment::Picture(..))).count());
+    // Pictures still being read count too, so quick batches can't pass the limit.
+    let looks_like_picture = |tag: &str| {
+        let name = tag.rsplit_once('#').map(|(n, _)| n).unwrap_or(tag).to_ascii_lowercase();
+        [".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".bmp"].iter().any(|e| name.ends_with(e))
+    };
+    let pictures = c.attachments.with_untracked(|a| {
+        a.iter()
+            .filter(|x| match x {
+                Attachment::Picture(..) => true,
+                Attachment::Reading(tag) => looks_like_picture(tag),
+                _ => false,
+            })
+            .count()
+    });
     let mut room = 6usize.saturating_sub(pictures);
     for f in list {
         let name = f.name();

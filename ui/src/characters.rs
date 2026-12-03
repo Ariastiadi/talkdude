@@ -170,6 +170,20 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
     let status = RwSignal::new(None::<String>);
     let step = RwSignal::new(0usize);
     let advanced = RwSignal::new(!is_new);
+    // Leaving with unsaved changes asks first (X, Back and Escape all come here).
+    let asking = RwSignal::new(false);
+    let start_tags = StoredValue::new(start.tags.join(", "));
+    let original = StoredValue::new(start.clone());
+    let changed = move || {
+        original.with_value(|o| draft.with(|d| d != o)) || start_tags.with_value(|st| tags_text.with(|t| t != st))
+    };
+    let close = move || {
+        if changed() && !asking.get_untracked() {
+            asking.set(true);
+        } else {
+            editing.set(None);
+        }
+    };
     let field = move |f: fn(&mut Character, String)| {
         move |ev: leptos::ev::Event| {
             let v = event_target_value(&ev);
@@ -236,8 +250,15 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
         <div class="form char-form">
             <div class="char-form-head">
                 <h2 class="sheet-title">{if is_new { "Create a Chat AI".to_string() } else { format!("Edit {}", d0.name) }}</h2>
-                <button class="icon-btn" aria-label="Close" data-close="" on:click=move |_| editing.set(None)>{icons::close()}</button>
+                <button class="icon-btn" aria-label="Close" data-close="" on:click=move |_| close()>{icons::close()}</button>
             </div>
+            <Show when=move || asking.get()>
+                <div class="discard-ask" role="alert">
+                    <span>"Leave without saving your changes?"</span>
+                    <button class="btn" on:click=move |_| asking.set(false)>"Keep editing"</button>
+                    <button class="btn danger" data-close="" on:click=move |_| editing.set(None)>"Discard"</button>
+                </div>
+            </Show>
             {is_new.then(|| view! {
                 <div class="steps">
                     {STEPS.iter().enumerate().map(|(i, label)| view! {
@@ -322,7 +343,7 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
                 {if is_new {
                     view! {
                         <Show when=move || step.get() == 0 fallback=move || view! { <button class="btn" on:click=move |_| { status.set(None); step.update(|s| *s -= 1); }>"Back"</button> }>
-                            <button class="btn" on:click=move |_| editing.set(None)>"Cancel"</button>
+                            <button class="btn" on:click=move |_| close()>"Cancel"</button>
                         </Show>
                         <Show when=move || step.get() + 1 < STEPS.len() fallback=move || view! { <button class="btn-primary" on:click=move |_| save(true)>"Create & chat"</button> }>
                             <button class="btn-primary" on:click=move |_| {
@@ -338,7 +359,7 @@ fn Editor(editing: RwSignal<Option<Character>>) -> impl IntoView {
                     view! {
                         <button class="btn-primary" on:click=move |_| save(true)>"Save & chat"</button>
                         <button class="btn" on:click=move |_| save(false)>"Save"</button>
-                        <button class="btn" on:click=move |_| editing.set(None)>"Back"</button>
+                        <button class="btn" on:click=move |_| close()>"Back"</button>
                         {(!d.built_in || d.customized).then(|| {
                             let ask = RwSignal::new(false);
                             let built_in = d.built_in;
