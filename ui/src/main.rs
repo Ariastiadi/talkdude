@@ -8,6 +8,8 @@ mod files;
 mod icons;
 mod mic;
 mod migrate;
+#[cfg_attr(feature = "web", allow(dead_code))]
+mod runner;
 mod settings;
 mod speech;
 mod state;

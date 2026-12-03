@@ -179,8 +179,15 @@ pub async fn message_variant(message_id: &str, index: usize) -> Result<Message, 
 pub async fn message_set_text(message_id: &str, text: &str) -> Result<Message, String> {
     call("td_message_set_text", args! { "messageId": message_id, "text": text }).await
 }
+/// Runs JavaScript from an answer: in a Web Worker in the app, in the backend (Boa) in the Edge version.
 pub async fn run_code(language: &str, code: &str) -> Result<RunOutput, String> {
-    call("td_run_code", args! { "language": language, "code": code }).await
+    if cfg!(feature = "web") {
+        return call("td_run_code", args! { "language": language, "code": code }).await;
+    }
+    if !talkdude_core::markdown::runnable(language) {
+        return Err("Only JavaScript can be run in talkdude 2.".into());
+    }
+    crate::runner::run_js(code).await
 }
 pub async fn export_chat(conversation_id: &str) -> Result<String, String> {
     call("td_export_chat", args! { "conversationId": conversation_id }).await
