@@ -22,6 +22,11 @@ env:
   CARGO_TERM_COLOR: always
   TRUNK_VERSION: v0.21.14
 
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   core-and-ui:
     name: Core tests + Rust UI
@@ -42,7 +47,7 @@ jobs:
             crates/core/target/
             crates/app/target/
             ui/target/
-          key: ${{ runner.os }}-rust2-${{ hashFiles('crates/core/Cargo.toml', 'ui/Cargo.lock') }}
+          key: ${{ runner.os }}-rust2-${{ hashFiles('crates/**/Cargo.lock', 'ui/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-rust2-
 
       - name: Core tests (providers, streaming, markdown safety)

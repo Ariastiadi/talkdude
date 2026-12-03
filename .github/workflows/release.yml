@@ -9,6 +9,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# A newer push makes an older run of the same branch stop, so two runs can never
+# publish the same release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # Fast checks first: the Rust core and app backend, and the screen with a
   # stand-in backend. A release is only published when these pass.
@@ -76,7 +82,6 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
@@ -107,6 +112,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: talkdude-linux
+          if-no-files-found: error
           path: out/*
 
   build-windows:
@@ -129,7 +135,6 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
@@ -166,6 +171,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: talkdude-windows
+          if-no-files-found: error
           path: out/*
 
   build-android:
@@ -214,7 +220,6 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
@@ -291,6 +296,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: talkdude-android
+          if-no-files-found: error
           path: |
             out/*.apk
             out/*.aab
@@ -383,7 +389,6 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
@@ -452,10 +457,17 @@ jobs:
           else
             TAG="v$(jq -r .version src-tauri/tauri.conf.json)"
           fi
+          VERSION="v$(jq -r .version src-tauri/tauri.conf.json)"
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "::error::Tag $TAG doesn't match the app version $VERSION in src-tauri/tauri.conf.json."
+            exit 1
+          fi
           echo "tag=$TAG" >> $GITHUB_OUTPUT
-          if [[ "$GITHUB_REF" != refs/tags/v* ]] && gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists; bump the version in src-tauri/tauri.conf.json to publish a new one."
-            echo "skip=1" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            if gh release view "$TAG" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "Release or tag $TAG already exists; bump the version in src-tauri/tauri.conf.json to publish a new one."
+              echo "skip=1" >> $GITHUB_OUTPUT
+            fi
           fi
 
       - name: Download all artifacts
@@ -470,6 +482,13 @@ jobs:
           mkdir -p release
           find artifacts -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' -o -name '*.exe' -o -name '*.apk' -o -name '*.aab' -o -name '*.dmg' -o -name '*.zip' \) -exec mv {} release/ \;
           ls -la release/
+          # Never publish a release without the main files.
+          for f in talkdude-android-arm64-v8a.apk talkdude-android-armeabi-v7a.apk talkdude-windows-x64-setup.exe talkdude-windows-x64.msi talkdude-linux-amd64.deb talkdude-linux-x86_64.rpm talkdude-linux-amd64.AppImage; do
+            if [ ! -s "release/$f" ]; then echo "::error::$f is missing"; exit 1; fi
+          done
+          for f in talkdude-macos-arm64.dmg talkdude-windows-edge-setup.zip talkdude-android-play.aab; do
+            if [ ! -s "release/$f" ]; then echo "::warning::$f is missing (optional)"; fi
+          done
 
       - name: Create Release
         if: steps.tag.outputs.skip != '1'
