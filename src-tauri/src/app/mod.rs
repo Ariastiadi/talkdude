@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager, State};
 use tokio::sync::watch;
 
 use talkdude_app::store::Store;
-use talkdude_app::{App, DeviceJob, DeviceModelInfo, Emit, Host, ImportSummary, RestoreSummary, RunOutput, Settings};
+use talkdude_app::{App, DeviceJob, DeviceModelInfo, Emit, Host, ImportSummary, RestoreSummary, Settings};
 use talkdude_core::characters::{Character, Persona};
 use talkdude_core::memory::Note;
 use talkdude_core::{AnswerOptions, Conversation, FileText, Message, Provider, StreamEvent};
@@ -67,19 +67,9 @@ impl Host for TauriHost {
         device::run(&self.app, self.is_phone(), job, cancel, emit).await
     }
 
-    async fn run_js(&self, code: String) -> talkdude_app::run::RunResult {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || {
-            let _ = tx.send(talkdude_app::run::run_js(&code));
-        });
-        let stopped = || talkdude_app::run::RunResult { output: String::new(), error: Some("Stopped: the code ran for too long.".into()) };
-        if started.is_err() {
-            return stopped();
-        }
-        match tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(8))).await {
-            Ok(Ok(r)) => r,
-            _ => stopped(),
-        }
+    /// The app runs "Run" code on the screen (a Web Worker), not here.
+    async fn run_js(&self, _code: String) -> talkdude_app::run::RunResult {
+        talkdude_app::run::RunResult { output: String::new(), error: Some("Run happens on the screen in this version.".into()) }
     }
 
     async fn extract(&self, name: String, bytes: Vec<u8>) -> Result<FileText, String> {
@@ -201,10 +191,6 @@ pub fn td_message_variant(state: State<'_, AppState>, message_id: String, index:
     state.message_variant(&message_id, index)
 }
 
-#[tauri::command]
-pub async fn td_run_code(state: State<'_, AppState>, language: String, code: String) -> Result<RunOutput, String> {
-    state.run_code(&language, code).await
-}
 
 #[tauri::command]
 pub fn td_chat_stop(state: State<'_, AppState>, conversation_id: String) {
