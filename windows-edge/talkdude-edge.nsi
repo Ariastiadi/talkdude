@@ -90,10 +90,17 @@ Section "Install"
   ReadRegStr $EDGE HKCU "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe" ""
   StrCmp $EDGE "" 0 +2
   StrCpy $EDGE "$PROGRAMFILES32\Microsoft\Edge\Application\msedge.exe"
+  IfFileExists "$EDGE" edge_ok 0
+    MessageBox MB_ICONEXCLAMATION "Microsoft Edge was not found. Install Microsoft Edge, then run this installer again."
+    Abort
+  edge_ok:
 
   ; file:///C:/Users/.../index.html
-  !insertmacro StrRep $URL "$INSTDIR\index.html" "\" "/"
+  ; "%" first, then the other characters a file:// link can't hold as they are.
+  !insertmacro StrRep $URL "$INSTDIR\index.html" "%" "%25"
+  !insertmacro StrRep $URL "$URL" "\" "/"
   !insertmacro StrRep $URL "$URL" " " "%20"
+  !insertmacro StrRep $URL "$URL" "#" "%23"
   StrCpy $URL "file:///$URL"
 
   CreateDirectory "$LOCALAPPDATA\talkdude-edge"
