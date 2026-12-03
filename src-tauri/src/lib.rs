@@ -100,7 +100,6 @@ pub fn run() {
             app::td_chat_stop,
             app::td_message_variant,
             app::td_message_set_text,
-            app::td_run_code,
             app::td_export_chat,
             app::td_backup,
             app::td_save_file,
