@@ -1,0 +1,1 @@
+A full review fixed about 60 problems: Gemini 3 Pro works, Google search sources stay with the answer, the Back button closes the window on top instead of the app, answers can be copied, "forget" removes the right memory, runaway JavaScript stops by itself, backups include your settings and instructions, and safer key storage.
