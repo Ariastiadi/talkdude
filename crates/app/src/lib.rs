@@ -27,7 +27,7 @@ use talkdude_core::characters::{self, Character, Persona};
 use talkdude_core::device::DEVICE_PROVIDER_ID;
 use talkdude_core::memory::Note;
 use talkdude_core::net::{self, Endpoint};
-use talkdude_core::{Conversation, FileText, Message, Provider, Role};
+use talkdude_core::{Conversation, FileText, Message, PinnedMemory, Provider, Role, MAX_PINNED};
 
 pub use answer::Sink;
 pub use backup::RestoreSummary;
@@ -212,6 +212,9 @@ impl<H: Host> App<H> {
                     sources: vec![],
                     variants: vec![],
                     variant: 0,
+                    branch: String::new(),
+                    branch_index: 0,
+                    branch_count: 0,
                 })?;
             }
             Ok(conv)
@@ -229,6 +232,90 @@ impl<H: Host> App<H> {
 
     pub fn conversation_pin(&self, id: &str, pinned: bool) -> Result<(), String> {
         self.with_store(|s| s.set_pinned(id, pinned))
+    }
+
+    /// Archives or brings back chats (archiving also unpins them).
+    pub fn conversations_archive(&self, ids: &[String], archived: bool) -> Result<(), String> {
+        self.with_store(|s| {
+            for id in ids {
+                s.set_archived(id, archived)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Pins a fact to this chat: it is always sent to the AI here.
+    pub fn chat_memory_add(&self, conversation_id: &str, text: &str) -> Result<Vec<PinnedMemory>, String> {
+        let t: String = text.trim().chars().take(600).collect();
+        if t.chars().count() < 2 {
+            return Err("Write something to pin.".into());
+        }
+        let conv = self.with_store(|s| s.conversation(conversation_id))?.ok_or("This chat was deleted.")?;
+        let mut list = conv.memories;
+        if list.iter().any(|m| m.text == t) {
+            return Ok(list);
+        }
+        if list.len() >= MAX_PINNED {
+            return Err(format!("Memory is full (max {MAX_PINNED}). Unpin something first."));
+        }
+        list.push(PinnedMemory { id: new_id(), text: t, created: now_ms() });
+        self.with_store(|s| s.set_memories(conversation_id, &list))?;
+        Ok(list)
+    }
+
+    pub fn chat_memory_remove(&self, conversation_id: &str, id: &str) -> Result<Vec<PinnedMemory>, String> {
+        let conv = self.with_store(|s| s.conversation(conversation_id))?.ok_or("This chat was deleted.")?;
+        let list: Vec<PinnedMemory> = conv.memories.into_iter().filter(|m| m.id != id).collect();
+        self.with_store(|s| s.set_memories(conversation_id, &list))?;
+        Ok(list)
+    }
+
+    /// Copies the chat up to this message into a new chat.
+    pub fn conversation_branch(&self, conversation_id: &str, message_id: &str) -> Result<Conversation, String> {
+        self.with_store_mut(|s| s.transaction(|s| s.copy_to_new_chat(conversation_id, message_id)))
+    }
+
+    /// A short title for a new chat, written by its AI (cloud models only).
+    pub async fn conversation_title(&self, conversation_id: &str, model: &str) -> Result<String, String> {
+        let (provider_id, model_name) = talkdude_core::split_model_id(model).ok_or("No model.")?;
+        if provider_id == DEVICE_PROVIDER_ID {
+            return Err("On-device models keep the first words as the title.".into());
+        }
+        let p = self.with_store(|s| s.provider(provider_id))?.ok_or("Provider not found.")?;
+        let key = self.host.secret(&p.id).unwrap_or_default();
+        if key.is_empty() && settings::needs_key(&p) {
+            return Err("No key.".into());
+        }
+        let msgs = self.messages(conversation_id)?;
+        let user = msgs.iter().find(|m| m.role == Role::User).map(|m| m.text.clone()).unwrap_or_default();
+        let reply = msgs.iter().find(|m| m.role == Role::Model && m.error.is_none()).map(|m| m.text.clone()).unwrap_or_default();
+        if user.trim().is_empty() || reply.trim().is_empty() {
+            return Err("Nothing to name yet.".into());
+        }
+        let prompt = format!(
+            "Generate a very short title (max 6 words) for this conversation, in the language of the conversation. Reply with ONLY the title, nothing else.\n\nUser: {}\nAssistant: {}",
+            answer::short(&user, 500),
+            answer::short(&reply, 500)
+        );
+        let turns = vec![talkdude_core::Turn { role: Role::User, text: prompt, images: vec![] }];
+        let ep = Endpoint { kind: p.kind, name: &p.name, base_url: &p.base_url, api_key: &key };
+        let (_tx, rx) = watch::channel(false);
+        let mut text = String::new();
+        let mut failed = false;
+        let max = if p.kind == talkdude_core::ProviderKind::Anthropic { Some(60) } else { None };
+        net::stream_chat(&self.client, &ep, model_name, "You name conversations.", &turns, max, &talkdude_core::GenOptions { think: false, ..Default::default() }, rx, |ev| match ev {
+            talkdude_core::StreamEvent::Text(t) => text.push_str(&t),
+            talkdude_core::StreamEvent::Error(_) => failed = true,
+            _ => {}
+        })
+        .await;
+        let title = talkdude_core::memory::clean_title(&text);
+        if failed || title.is_empty() {
+            return Err("No title.".into());
+        }
+        // The user may have renamed it meanwhile.
+        self.with_store(|s| s.rename_conversation(conversation_id, &title))?;
+        Ok(title)
     }
 
     pub fn stop(&self, conversation_id: &str) {
@@ -261,12 +348,20 @@ impl<H: Host> App<H> {
         self.with_store(|s| s.add_message(m))
     }
 
-    /// Edits a sent message and removes everything after it (the answer is written again).
-    pub fn message_edit(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<(), String> {
-        self.with_store(|s| {
-            s.set_message_text(message_id, text)?;
-            s.truncate_after(conversation_id, message_id)
-        })
+    /// Edits a sent message. The chat from there on is kept as a version
+    /// ("‹ 1/2 ›") and a new version starts with the edited message; its answer
+    /// is written next. Returns the new message.
+    pub fn message_edit(&self, conversation_id: &str, message_id: &str, text: &str) -> Result<Message, String> {
+        let text: String = text.trim().chars().take(200_000).collect();
+        if text.is_empty() {
+            return Err("Write something first.".into());
+        }
+        self.with_store_mut(|s| s.transaction(|s| s.edit_message(conversation_id, message_id, text)))
+    }
+
+    /// Shows another version of the chat after an edited message. Returns all messages.
+    pub fn message_branch(&self, conversation_id: &str, message_id: &str, index: usize) -> Result<Vec<Message>, String> {
+        self.with_store_mut(|s| s.transaction(|s| s.show_branch(conversation_id, message_id, index)))
     }
 
     /// Changes the text of an answer (the version being shown).
@@ -520,8 +615,19 @@ impl<H: Host> App<H> {
         self.with_store(|s| {
             let mut st = load_settings(s);
             st.imported_v1 = true;
+            st.imported_v1_extras = true;
             settings::save_settings(s, &st)
         })?;
         Ok(imported.summary)
+    }
+
+    /// Adds what a move before 2.0.5 left out, to chats that are still here.
+    pub fn import_v1_extras(&self, data: serde_json::Value) -> Result<(), String> {
+        self.with_store_mut(|s| s.transaction(|s| migrate::import_extras(s, &data)))?;
+        self.with_store(|s| {
+            let mut st = load_settings(s);
+            st.imported_v1_extras = true;
+            settings::save_settings(s, &st)
+        })
     }
 }

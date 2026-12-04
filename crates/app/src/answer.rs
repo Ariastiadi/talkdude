@@ -31,6 +31,8 @@ struct Context {
     persona: Persona,
     notes: Vec<Note>,
     settings: Settings,
+    /// Facts pinned to this chat.
+    pinned: Vec<String>,
 }
 
 fn load_context(s: &Store, conversation_id: &str, replace: Option<&str>) -> rusqlite::Result<Option<Context>> {
@@ -53,6 +55,7 @@ fn load_context(s: &Store, conversation_id: &str, replace: Option<&str>) -> rusq
         persona,
         notes: s.notes()?,
         settings,
+        pinned: conv.memories.iter().map(|m| m.text.clone()).collect(),
     }))
 }
 
@@ -398,8 +401,19 @@ impl<H: Host> App<H> {
                 let _ = self.with_store(|s| s.note_used(&ids));
             }
         }
+        if !ctx.pinned.is_empty() {
+            parts.push(format!(
+                "[Pinned memories: always keep these facts in mind]\n{}",
+                ctx.pinned.iter().map(|m| format!("- {m}")).collect::<Vec<_>>().join("\n")
+            ));
+        }
+        // No command matched, but the user asks to remember something: the AI tags the fact.
+        let tag_rule = !is_character && memory_hint.is_none() && ctx.settings.learning && options.replace.is_none() && memory::asks_to_remember(&user_text);
         if let Some(h) = memory_hint {
             parts.push(h);
+        }
+        if tag_rule {
+            parts.push(memory::REMEMBER_TAG_RULE.into());
         }
         if !is_character {
             if let Some(now) = now.filter(|n| !n.trim().is_empty()) {
@@ -495,11 +509,25 @@ impl<H: Host> App<H> {
         let stopped = *cancel.borrow();
         unregister();
         drop(running);
-        let (text, thinking, error, images, found) = {
+        let (mut text, thinking, error, images, found) = {
             let g = collected.lock().map_err(|e| e.to_string())?;
             g.clone()
         };
         add_sources(&mut sources, &found);
+        // "[[remember: …]]" from the AI: saved to memory, not shown.
+        let (clean, facts) = memory::take_remember_tags(&text);
+        let mut remembered = false;
+        if !facts.is_empty() {
+            text = clean;
+            if tag_rule {
+                for f in facts.iter().take(2) {
+                    if let Some(t) = self.with_store(|s| add_note(s, f))? {
+                        send(StreamEvent::Memory(format!("Saved to memory: {}", short(&t, 70))));
+                        remembered = true;
+                    }
+                }
+            }
+        }
         send(StreamEvent::Done);
         if text.is_empty() && images.is_empty() && error.is_none() && stopped {
             return Ok(None);
@@ -528,13 +556,16 @@ impl<H: Host> App<H> {
                     sources,
                     variants: vec![],
                     variant: 0,
+                    branch: String::new(),
+                    branch_index: 0,
+                    branch_count: 0,
                 };
                 self.with_store(|s| s.add_message(m))?
             }
         };
 
         // 5. Learn durable facts about the user, in the background (normal chats only).
-        if ctx.settings.learning && !is_character && !was_command && error.is_none() && !stopped && memory::worth_learning(&user_text) {
+        if ctx.settings.learning && !is_character && !was_command && !remembered && error.is_none() && !stopped && memory::worth_learning(&user_text) {
             self.learn(conversation_id, answered_by, user_text);
         }
         Ok(Some(saved))

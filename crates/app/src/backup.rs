@@ -25,6 +25,18 @@ pub struct Backup {
     pub providers: Vec<Provider>,
     /// Preferences and the user's own instructions (no keys in here).
     pub settings: Option<Settings>,
+    /// Earlier versions of chats after edited messages.
+    pub branches: Vec<BranchRow>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BranchRow {
+    pub branch: String,
+    pub index: usize,
+    pub conversation_id: String,
+    /// The messages of that version (JSON).
+    pub snapshot: String,
 }
 
 pub fn make_backup(s: &Store) -> rusqlite::Result<Backup> {
@@ -44,6 +56,11 @@ pub fn make_backup(s: &Store) -> rusqlite::Result<Backup> {
         persona: s.setting("persona")?.and_then(|v| serde_json::from_str(&v).ok()),
         system_prompt: load_settings(s).system_prompt,
         settings: Some(load_settings(s)),
+        branches: s
+            .all_branches()?
+            .into_iter()
+            .map(|(branch, index, conversation_id, snapshot)| BranchRow { branch, index, conversation_id, snapshot })
+            .collect(),
         providers: s
             .providers()?
             .into_iter()
@@ -76,6 +93,9 @@ pub fn restore(s: &Store, b: Backup) -> rusqlite::Result<RestoreSummary> {
         s.insert_conversation(c)?;
         for m in b.messages.iter().filter(|m| m.conversation_id == c.id) {
             s.add_message(m.clone())?;
+        }
+        for r in b.branches.iter().filter(|r| r.conversation_id == c.id) {
+            s.put_branch_raw(&r.branch, r.index, &r.conversation_id, &r.snapshot)?;
         }
         s.set_updated(&c.id, c.updated)?;
         sum.conversations += 1;
@@ -120,6 +140,7 @@ pub fn restore(s: &Store, b: Backup) -> rusqlite::Result<RestoreSummary> {
         st = from.clone();
         st.selected_model = keep.selected_model;
         st.imported_v1 = keep.imported_v1;
+        st.imported_v1_extras = keep.imported_v1_extras;
         if st.system_prompt.trim().is_empty() {
             st.system_prompt = keep.system_prompt;
         }
@@ -171,6 +192,9 @@ mod tests {
             sources: vec![],
             variants: vec![],
             variant: 0,
+            branch: String::new(),
+            branch_index: 0,
+            branch_count: 0,
         })
         .unwrap();
         a.put_note(&Note { id: "n".into(), text: "likes kopi".into(), created: 1, updated: 1, uses: 0 }).unwrap();

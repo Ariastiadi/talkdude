@@ -65,7 +65,7 @@ fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
-const CONV_COLS: &str = "id, title, model, created, updated, character_id, pinned";
+const CONV_COLS: &str = "id, title, model, created, updated, character_id, pinned, archived, memories";
 
 fn conv_row(r: &Row) -> rusqlite::Result<Conversation> {
     Ok(Conversation {
@@ -76,10 +76,12 @@ fn conv_row(r: &Row) -> rusqlite::Result<Conversation> {
         updated: r.get(4)?,
         character_id: r.get(5)?,
         pinned: r.get::<_, i64>(6)? != 0,
+        archived: r.get::<_, i64>(7)? != 0,
+        memories: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
     })
 }
 
-const MSG_COLS: &str = "id, conversation_id, role, text, thinking, images, error, created, files, sources, variants, variant";
+const MSG_COLS: &str = "id, conversation_id, role, text, thinking, images, error, created, files, sources, variants, variant, branch, branch_index";
 
 fn msg_row(r: &Row) -> rusqlite::Result<Message> {
     let role: String = r.get(2)?;
@@ -99,6 +101,9 @@ fn msg_row(r: &Row) -> rusqlite::Result<Message> {
         sources: serde_json::from_str(&sources).unwrap_or_default(),
         variants: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
         variant: r.get::<_, i64>(11)?.max(0) as usize,
+        branch: r.get(12)?,
+        branch_index: r.get::<_, i64>(13)?.max(0) as usize,
+        branch_count: 0,
     })
 }
 
@@ -158,6 +163,21 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 4 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE conversations ADD COLUMN memories TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE messages ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE messages ADD COLUMN branch_index INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE IF NOT EXISTS branches (
+                     branch TEXT NOT NULL, idx INTEGER NOT NULL,
+                     conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                     snapshot TEXT NOT NULL, PRIMARY KEY (branch, idx));
+                 PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+        }
         Ok(Store { conn })
     }
 
@@ -187,6 +207,8 @@ impl Store {
             updated: t,
             character_id: character_id.map(String::from),
             pinned: false,
+            archived: false,
+            memories: vec![],
         };
         self.insert_conversation(&c)?;
         Ok(c)
@@ -194,9 +216,9 @@ impl Store {
 
     pub fn insert_conversation(&self, c: &Conversation) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO conversations (id, title, model, created, updated, character_id, pinned)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![c.id, c.title, c.model, c.created, c.updated, c.character_id, c.pinned as i64],
+            "INSERT INTO conversations (id, title, model, created, updated, character_id, pinned, archived, memories)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![c.id, c.title, c.model, c.created, c.updated, c.character_id, c.pinned as i64, c.archived as i64, json(&c.memories)],
         )?;
         Ok(())
     }
@@ -221,6 +243,20 @@ impl Store {
         Ok(())
     }
 
+    /// Archiving also unpins.
+    pub fn set_archived(&self, id: &str, archived: bool) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE conversations SET archived = ?2, pinned = CASE WHEN ?2 = 1 THEN 0 ELSE pinned END WHERE id = ?1",
+            params![id, archived as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_memories(&self, id: &str, memories: &[talkdude_core::PinnedMemory]) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE conversations SET memories = ?2 WHERE id = ?1", params![id, json(&memories)])?;
+        Ok(())
+    }
+
     pub fn delete_conversation(&self, id: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
         Ok(())
@@ -238,6 +274,134 @@ impl Store {
             .conn
             .prepare(&format!("SELECT {MSG_COLS} FROM messages WHERE conversation_id = ?1 ORDER BY seq"))?;
         let rows = st.query_map([conversation_id], msg_row)?;
+        let mut list: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
+        for m in list.iter_mut().filter(|m| !m.branch.is_empty()) {
+            m.branch_count = self.branch_count(&m.branch, m.branch_index)?;
+        }
+        Ok(list)
+    }
+
+    // === Versions of a chat after an edited message ===
+
+    /// How many versions there are (the one shown may not be saved as a snapshot yet).
+    pub fn branch_count(&self, branch: &str, shown: usize) -> rusqlite::Result<usize> {
+        let max: Option<i64> = self.conn.query_row("SELECT MAX(idx) FROM branches WHERE branch = ?1", [branch], |r| r.get(0))?;
+        Ok(max.map(|m| m.max(0) as usize + 1).unwrap_or(0).max(shown + 1))
+    }
+
+    /// Keeps the messages of one version (from the edited message to the end).
+    pub fn save_branch(&self, conversation_id: &str, branch: &str, idx: usize, snapshot: &[Message]) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO branches (branch, idx, conversation_id, snapshot) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(branch, idx) DO UPDATE SET snapshot = ?4",
+            params![branch, idx as i64, conversation_id, json(&snapshot)],
+        )?;
+        Ok(())
+    }
+
+    pub fn branch(&self, branch: &str, idx: usize) -> rusqlite::Result<Option<Vec<Message>>> {
+        let snap: Option<String> = self
+            .conn
+            .query_row("SELECT snapshot FROM branches WHERE branch = ?1 AND idx = ?2", params![branch, idx as i64], |r| r.get(0))
+            .optional()?;
+        Ok(snap.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    /// Every saved version (for backups).
+    pub fn all_branches(&self) -> rusqlite::Result<Vec<(String, usize, String, String)>> {
+        let mut st = self.conn.prepare("SELECT branch, idx, conversation_id, snapshot FROM branches ORDER BY branch, idx")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as usize, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
+    }
+
+    pub fn put_branch_raw(&self, branch: &str, idx: usize, conversation_id: &str, snapshot: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO branches (branch, idx, conversation_id, snapshot) VALUES (?1, ?2, ?3, ?4)",
+            params![branch, idx as i64, conversation_id, snapshot],
+        )?;
+        Ok(())
+    }
+
+    /// Edits a sent message: the chat from there on is kept as a version and a
+    /// new version starts with the edited message. Returns the new message.
+    pub fn edit_message(&self, conversation_id: &str, message_id: &str, text: String) -> rusqlite::Result<Message> {
+        let mut tail = self.messages_from(conversation_id, message_id)?;
+        let first = tail.first().cloned().ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let branch = if first.branch.is_empty() { new_id() } else { first.branch.clone() };
+        tail[0].branch = branch.clone();
+        self.save_branch(conversation_id, &branch, first.branch_index, &tail)?;
+        let index = self.branch_count(&branch, first.branch_index)?;
+        self.truncate_from(conversation_id, message_id)?;
+        let mut m = self.add_message(Message {
+            id: String::new(),
+            text,
+            created: 0,
+            thinking: String::new(),
+            error: None,
+            sources: vec![],
+            variants: vec![],
+            variant: 0,
+            branch,
+            branch_index: index,
+            branch_count: 0,
+            ..first
+        })?;
+        m.branch_count = index + 1;
+        Ok(m)
+    }
+
+    /// Shows another version of the chat after an edited message. Returns all messages.
+    pub fn show_branch(&self, conversation_id: &str, message_id: &str, index: usize) -> rusqlite::Result<Vec<Message>> {
+        let tail = self.messages_from(conversation_id, message_id)?;
+        let Some(first) = tail.first().cloned() else { return self.messages(conversation_id) };
+        if first.branch.is_empty() || first.branch_index == index {
+            return self.messages(conversation_id);
+        }
+        let Some(mut target) = self.branch(&first.branch, index)?.filter(|t| !t.is_empty()) else {
+            return self.messages(conversation_id);
+        };
+        self.save_branch(conversation_id, &first.branch, first.branch_index, &tail)?;
+        self.truncate_from(conversation_id, message_id)?;
+        target[0].branch = first.branch.clone();
+        target[0].branch_index = index;
+        let updated: i64 = self.conn.query_row("SELECT updated FROM conversations WHERE id = ?1", [conversation_id], |r| r.get(0))?;
+        for mut m in target {
+            m.conversation_id = conversation_id.to_string();
+            m.branch_count = 0;
+            self.add_message(m)?;
+        }
+        self.set_updated(conversation_id, updated)?;
+        self.messages(conversation_id)
+    }
+
+    /// Copies the chat up to this message into a new chat.
+    pub fn copy_to_new_chat(&self, conversation_id: &str, message_id: &str) -> rusqlite::Result<Conversation> {
+        let conv = self.conversation(conversation_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let msgs = self.messages(conversation_id)?;
+        let i = msgs.iter().position(|m| m.id == message_id).ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let title: String = format!("Branch: {}", conv.title).chars().take(120).collect();
+        let mut c = self.create_conversation(&title, &conv.model, conv.character_id.as_deref())?;
+        c.memories = conv.memories.clone();
+        self.set_memories(&c.id, &c.memories)?;
+        for m in &msgs[..=i] {
+            let mut m = m.clone();
+            m.id = String::new();
+            m.conversation_id = c.id.clone();
+            m.branch.clear();
+            m.branch_index = 0;
+            m.branch_count = 0;
+            self.add_message(m)?;
+        }
+        Ok(c)
+    }
+
+    /// Messages from this one to the end.
+    pub fn messages_from(&self, conversation_id: &str, message_id: &str) -> rusqlite::Result<Vec<Message>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {MSG_COLS} FROM messages WHERE conversation_id = ?1
+               AND seq >= (SELECT seq FROM messages WHERE id = ?2 AND conversation_id = ?1) ORDER BY seq"
+        ))?;
+        let rows = st.query_map(params![conversation_id, message_id], msg_row)?;
         rows.collect()
     }
 
@@ -250,8 +414,8 @@ impl Store {
             m.created = now_ms();
         }
         self.conn.execute(
-            "INSERT INTO messages (id, conversation_id, role, text, thinking, images, error, created, files, sources, variants, variant, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            "INSERT INTO messages (id, conversation_id, role, text, thinking, images, error, created, files, sources, variants, variant, branch, branch_index, seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                      (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conversation_id = ?2))",
             params![
                 m.id,
@@ -265,7 +429,9 @@ impl Store {
                 json(&m.files),
                 json(&m.sources),
                 json(&m.variants),
-                m.variant as i64
+                m.variant as i64,
+                m.branch,
+                m.branch_index as i64
             ],
         )?;
         self.conn.execute(
@@ -298,6 +464,11 @@ impl Store {
         ))?;
         let rows = st.query_map(params![conversation_id, message_id], msg_row)?;
         rows.collect()
+    }
+
+    pub fn set_branch(&self, id: &str, branch: &str, index: usize) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE messages SET branch = ?2, branch_index = ?3 WHERE id = ?1", params![id, branch, index as i64])?;
+        Ok(())
     }
 
     /// Changes a message's text (edit).
@@ -480,6 +651,9 @@ mod tests {
             sources: vec![],
             variants: vec![],
             variant: 0,
+            branch: String::new(),
+            branch_index: 0,
+            branch_count: 0,
         }
     }
 
@@ -571,5 +745,54 @@ mod tests {
         let got = s.providers().unwrap();
         assert_eq!(got[0].models, vec!["a", "b"]);
         assert!(!got[0].has_key);
+    }
+
+    #[test]
+    fn edited_messages_keep_versions() {
+        let s = Store::open_in_memory().unwrap();
+        let c = s.create_conversation("Chat", "p::m", None).unwrap();
+        let u1 = s.add_message(msg(&c.id, Role::User, "hi")).unwrap();
+        s.add_message(msg(&c.id, Role::Model, "hello")).unwrap();
+        let u2 = s.add_message(msg(&c.id, Role::User, "what is 2+2")).unwrap();
+        s.add_message(msg(&c.id, Role::Model, "4")).unwrap();
+
+        // Edit the second question: version 2 starts.
+        let e = s.edit_message(&c.id, &u2.id, "what is 3+3".into()).unwrap();
+        assert_eq!((e.branch_index, e.branch_count), (1, 2));
+        s.add_message(msg(&c.id, Role::Model, "6")).unwrap();
+        let ms = s.messages(&c.id).unwrap();
+        assert_eq!(ms.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["hi", "hello", "what is 3+3", "6"]);
+        assert_eq!(ms[2].branch_count, 2);
+
+        // Back to version 1, then to version 2 again.
+        let ms = s.show_branch(&c.id, &e.id, 0).unwrap();
+        assert_eq!(ms.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["hi", "hello", "what is 2+2", "4"]);
+        assert_eq!((ms[2].branch_index, ms[2].branch_count), (0, 2));
+        let ms = s.show_branch(&c.id, &ms[2].id, 1).unwrap();
+        assert_eq!(ms[3].text, "6");
+
+        // A third version from the first one; nested edits keep working.
+        let ms = s.show_branch(&c.id, &ms[2].id, 0).unwrap();
+        let e3 = s.edit_message(&c.id, &ms[2].id, "what is 4+4".into()).unwrap();
+        assert_eq!((e3.branch_index, e3.branch_count), (2, 3));
+        let e0 = s.edit_message(&c.id, &u1.id, "hey".into()).unwrap();
+        assert_eq!(s.messages(&c.id).unwrap().len(), 1);
+        let ms = s.show_branch(&c.id, &e0.id, 0).unwrap();
+        assert_eq!(ms.len(), 3);
+        assert_eq!((ms[2].text.as_str(), ms[2].branch_count), ("what is 4+4", 3));
+
+        // A copy into a new chat, archiving and pinned memories.
+        let copy = s.copy_to_new_chat(&c.id, &ms[1].id).unwrap();
+        assert_eq!(s.messages(&copy.id).unwrap().len(), 2);
+        assert!(copy.title.starts_with("Branch: "));
+        s.set_pinned(&c.id, true).unwrap();
+        s.set_archived(&c.id, true).unwrap();
+        let back = s.conversation(&c.id).unwrap().unwrap();
+        assert!(back.archived && !back.pinned);
+        s.set_memories(&c.id, &[talkdude_core::PinnedMemory { id: "a".into(), text: "likes tea".into(), created: 1 }]).unwrap();
+        assert_eq!(s.conversation(&c.id).unwrap().unwrap().memories[0].text, "likes tea");
+        // Deleting the chat removes its versions.
+        s.delete_conversation(&c.id).unwrap();
+        assert!(s.all_branches().unwrap().iter().all(|b| b.2 != c.id));
     }
 }
