@@ -134,6 +134,15 @@ const mock = () => {
       case "td_conversations_archive": for (const cid of a.ids) { const c = db.convs.find((x) => x.id === cid); c.archived = a.archived; if (a.archived) c.pinned = false; } return null;
       case "td_chat_memory_add": { const c = db.convs.find((x) => x.id === a.conversationId); c.memories = [...(c.memories || []), { id: id(), text: a.text, created: 1 }]; return c.memories; }
       case "td_chat_memory_remove": { const c = db.convs.find((x) => x.id === a.conversationId); c.memories = (c.memories || []).filter((m) => m.id !== a.id); return c.memories; }
+      case "td_conversation_tools": { const c = db.convs.find((x) => x.id === a.id); if (c) c.tools = a.tools; return null; }
+      case "td_gemini_upload_start": db.upload = { name: a.name, mime: a.mime, size: a.size, got: 0, chunks: 0, offsets: [] }; return "up1";
+      case "td_gemini_upload_chunk": {
+        const u = db.upload;
+        u.offsets.push(a.offset); u.chunks++; u.got += atob(a.data).length;
+        if (!a.last) return null;
+        return { mime: u.mime, data: "", name: u.name, file: { uri: "https://generativelanguage.googleapis.com/v1beta/files/abc", provider: "gemini", expires: Date.now() + 47 * 3600e3, size: u.size } };
+      }
+      case "td_gemini_upload_cancel": db.uploadCancelled = true; return null;
       case "td_import_v1_extras": db.extras = a.data; db.settings.importedV1Extras = true; return null;
       case "td_messages_truncate": { const i = db.msgs.findIndex((m) => m.id === a.messageId); if (i >= 0) db.msgs.splice(i); return null; }
       case "td_chat_stop": db.stops++; if (running[a.conversationId]) running[a.conversationId].stop = true; return null;
@@ -490,6 +499,28 @@ async function run(viewport) {
   await page.click(".active-chip >> text=Web");
   await page.waitForFunction(() => __db.settings.web === false);
 
+  // Tools belong to each chat: web search on here, off in another chat.
+  await page.click(".tools-btn");
+  await page.click(".tool-row >> text=Web search");
+  await page.click(".popup-backdrop");
+  await page.waitForFunction(() => __db.convs.some((c) => c.tools && c.tools.web));
+  await page.click(".btn-new");
+  await page.fill(".composer textarea", "hello B");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".send-btn:not(.stop)");
+  await page.click(".active-chip >> text=Web");
+  await page.waitForFunction(() => __db.convs.some((c) => c.title.startsWith("hello B") && c.tools && !c.tools.web));
+  await page.click(".conv-name >> text=latest news?");
+  await page.waitForSelector(".active-chip >> text=Web");
+  check("a chat keeps its own Tools", true);
+  await page.click(".conv-name >> text=hello B");
+  await page.waitForSelector(".active-chip >> text=Web", { state: "detached" });
+  check("another chat keeps its own", true);
+  await page.click(".conv-name >> text=latest news?");
+  await page.waitForSelector(".active-chip >> text=Web");
+  await page.click(".active-chip >> text=Web");
+  await page.waitForFunction(() => __db.settings.web === false);
+
   // Memory command shows a notice; Memory tab lists it.
   await page.fill(".composer textarea", "save to memory: I like kopi susu");
   await page.keyboard.press("Enter");
@@ -836,6 +867,47 @@ async function run(viewport) {
   }));
   check("old keys removed from 1.x storage", !left.some((s) => s.key === "gemini_api_key") && left.find((s) => s.key === "talkdude_providers").value[0].apiKey === "", JSON.stringify(left));
   check("no errors in migration", errors.length === 0, errors.join(" | "));
+  await page.close();
+}
+
+{
+  // Gemini: a big video goes up in pieces (Files API), a PDF goes as a file with its text for other AIs.
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(mock);
+  await page.addInitScript(() => {
+    const db = window.__db;
+    db.providers.push({ id: "gemini", kind: "gemini", name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", models: ["gemini-3.1-flash-lite"] });
+    db.keys.gemini = "AIzaX";
+    Object.assign(db.settings, { selectedModel: "gemini::gemini-3.1-flash-lite", importedV1: true, importedV1Extras: true, importedV1Tools: true });
+  });
+  await page.goto(url);
+  await page.waitForSelector(".composer textarea");
+  await page.setInputFiles(".hidden-input", [{ name: "talk.mp4", mimeType: "video/mp4", buffer: Buffer.alloc(17 * 1024 * 1024, 7) }]);
+  await page.waitForFunction(() => [...document.querySelectorAll(".attach-row .file-chip")].some((e) => e.textContent.trim() === "talk.mp4"), null, { timeout: 60000 });
+  const up = await page.evaluate(() => __db.upload);
+  check("big video sent to Gemini in pieces", up.chunks === 3 && up.got === 17 * 1024 * 1024 && up.offsets[1] === 8 * 1024 * 1024, JSON.stringify({ ...up }));
+  await page.setInputFiles(".hidden-input", [{ name: "r.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 quarterly report") }]);
+  await page.waitForFunction(() => [...document.querySelectorAll(".attach-row .file-chip")].some((e) => e.textContent.trim() === "r.pdf"));
+  await page.waitForTimeout(300);
+  check("PDF shown once", (await page.$$eval(".attach-row .file-chip", (els) => els.filter((e) => e.textContent.includes("r.pdf")).length)) === 1);
+  await page.fill(".composer textarea", "What is in these?");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".msg.model:not(.live) .md");
+  const sentG = await page.evaluate(() => __db.lastRequest.turns.find((t) => t.role === "user"));
+  const vid = sentG.images.find((i) => i.mime === "video/mp4");
+  const pdfI = sentG.images.find((i) => i.mime === "application/pdf");
+  check("video kept as a Gemini file", vid && vid.file && vid.file.uri.endsWith("/files/abc") && vid.data === "", JSON.stringify(vid));
+  check("PDF sent as a file, its text kept for other AIs", pdfI && pdfI.data.length > 0 && pdfI.name === "r.pdf" && sentG.files.length === 1 && sentG.files[0].native === true, JSON.stringify(sentG.files));
+  check("message shows the files once", (await page.$$eval(".msg.user .file-chip", (els) => els.map((e) => e.textContent.trim()))).join(",") === "talk.mp4,r.pdf");
+  // Stopping an upload half way.
+  await page.setInputFiles(".hidden-input", [{ name: "long.mov", mimeType: "video/quicktime", buffer: Buffer.alloc(40 * 1024 * 1024, 1) }]);
+  await page.waitForSelector('.attach-row [aria-label="Stop sending"]');
+  await page.click('.attach-row [aria-label="Stop sending"]');
+  await page.waitForFunction(() => __db.uploadCancelled === true, null, { timeout: 30000 });
+  check("upload can be stopped", (await page.$$(".attach-row .file-chip")).length === 0);
+  check("no errors with Gemini files", errors.length === 0, errors.join(" | "));
   await page.close();
 }
 
