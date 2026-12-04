@@ -1,6 +1,6 @@
 [package]
 name = "talkdude-app"
-version = "2.0.5"
+version = "2.0.6"
 description = "talkdude app backend: the data, answers, memory, files and voice, shared by the Tauri app and the browser (Edge) version"
 edition = "2021"
 license = "GPL-3.0-or-later"
