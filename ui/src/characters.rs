@@ -115,6 +115,14 @@ fn Detail(ch: Character, detail: RwSignal<Option<Character>>, editing: RwSignal<
     let c = ctx();
     let (id, id2) = (ch.id.clone(), ch.id.clone());
     let ch_edit = ch.clone();
+    let ch_copy = Character {
+        id: String::new(),
+        name: format!("{} (copy)", ch.name).chars().take(60).collect(),
+        built_in: false,
+        customized: false,
+        updated: 0,
+        ..ch.clone()
+    };
     let quick = talkdude_core::characters::quick_profile(&ch, "you");
     let about: String = ch.personality.replace("{{char}}", &ch.name).replace("{{user}}", "you").chars().take(400).collect();
     view! {
@@ -132,6 +140,7 @@ fn Detail(ch: Character, detail: RwSignal<Option<Character>>, editing: RwSignal<
                 <div class="form-actions sheet-actions">
                     <button class="btn-primary" on:click=move |_| { detail.set(None); c.start_character(id.clone()); }>{icons::send()}<span>"Chat"</span></button>
                     <button class="btn" on:click=move |_| { detail.set(None); editing.set(Some(ch_edit.clone())); }>{icons::pencil()}<span>"Edit"</span></button>
+                    <button class="btn" title="Make your own character from this one" on:click=move |_| { detail.set(None); editing.set(Some(ch_copy.clone())); }>{icons::copy()}<span>"Copy"</span></button>
                     <button class="btn" on:click=move |_| {
                         let id = id2.clone();
                         spawn_local(async move {

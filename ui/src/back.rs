@@ -15,6 +15,7 @@ fn any_open(c: Ctx) -> bool {
         || c.characters_open.get()
         || c.sheet_open.get()
         || c.tools_open.get()
+        || c.pins_open.get()
         || c.selecting.get()
 }
 

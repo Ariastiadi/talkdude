@@ -95,6 +95,8 @@ pub struct Ctx {
     /// A character page or the character editor is open.
     pub sheet_open: RwSignal<bool>,
     pub tools_open: RwSignal<bool>,
+    /// The open chat's pinned memories panel.
+    pub pins_open: RwSignal<bool>,
     run_counter: RwSignal<u64>,
 }
 
@@ -151,6 +153,7 @@ impl Ctx {
             fatal: RwSignal::new(None),
             sheet_open: RwSignal::new(false),
             tools_open: RwSignal::new(false),
+            pins_open: RwSignal::new(false),
             run_counter: RwSignal::new(0),
         }
     }
@@ -192,6 +195,8 @@ impl Ctx {
             bridge::show_window().await;
             if !self.settings.with_untracked(|s| s.imported_v1) {
                 crate::migrate::run(self).await;
+            } else if !self.settings.with_untracked(|s| s.imported_v1_extras) {
+                crate::migrate::run_extras(self).await;
             }
             if let Ok(p) = bridge::providers().await {
                 self.providers.set(p);
@@ -312,14 +317,15 @@ impl Ctx {
     }
 
     /// Keeps a piece of an answer in memory (used in later chats).
-    pub fn pin_to_memory(self, text: String) {
+    /// Saves a fact to talkdude's memory (used in every chat).
+    pub fn remember_everywhere(self, text: String) {
         let t: String = text.trim().chars().take(600).collect();
         if t.is_empty() {
             return;
         }
         spawn_local(async move {
             match bridge::note_add(&t).await {
-                Ok(()) => self.notify("Pinned to memory"),
+                Ok(()) => self.notify("Saved to memory for all chats"),
                 Err(e) => self.notify(e),
             }
         });
@@ -486,6 +492,112 @@ impl Ctx {
         });
     }
 
+    /// Archives a chat (or brings it back).
+    pub fn toggle_archive(self, id: String) {
+        let archived = self.conversations.with_untracked(|cs| cs.iter().find(|c| c.id == id).map(|c| c.archived).unwrap_or(false));
+        spawn_local(async move {
+            match bridge::conversations_archive(&[id], !archived).await {
+                Ok(()) => {
+                    self.notify(if archived { "Chat brought back" } else { "Chat archived" });
+                    self.reload_conversations()
+                }
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
+    pub fn archive_selected(self) {
+        let ids: Vec<String> = self.selected.get_untracked().into_iter().collect();
+        let all_archived = self.conversations.with_untracked(|cs| ids.iter().all(|id| cs.iter().any(|c| &c.id == id && c.archived)));
+        spawn_local(async move {
+            if let Err(e) = bridge::conversations_archive(&ids, !all_archived).await {
+                self.notify(e);
+            }
+            self.selected.set(HashSet::new());
+            self.selecting.set(false);
+            self.reload_conversations();
+        });
+    }
+
+    /// Pins a fact to the open chat (always sent to the AI in this chat).
+    pub fn pin_to_chat(self, text: String) {
+        let Some(cid) = self.current.get_untracked() else { return };
+        let t: String = text.trim().chars().take(600).collect();
+        if t.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match bridge::chat_memory_add(&cid, &t).await {
+                Ok(list) => {
+                    self.set_memories(&cid, list);
+                    self.notify("Pinned to this chat's memory");
+                }
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
+    pub fn unpin_from_chat(self, id: String) {
+        let Some(cid) = self.current.get_untracked() else { return };
+        spawn_local(async move {
+            match bridge::chat_memory_remove(&cid, &id).await {
+                Ok(list) => self.set_memories(&cid, list),
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
+    fn set_memories(&self, cid: &str, list: Vec<talkdude_core::PinnedMemory>) {
+        self.conversations.update(|cs| {
+            if let Some(c) = cs.iter_mut().find(|c| c.id == cid) {
+                c.memories = list;
+            }
+        });
+    }
+
+    /// Facts pinned to the open chat.
+    pub fn chat_memories(&self) -> Vec<talkdude_core::PinnedMemory> {
+        let cur = self.current.get();
+        self.conversations.with(|cs| cur.and_then(|id| cs.iter().find(|c| c.id == id).map(|c| c.memories.clone())).unwrap_or_default())
+    }
+
+    /// Continues the chat up to this message in a new chat.
+    pub fn branch_to_new_chat(self, message_id: String) {
+        let Some(cid) = self.current.get_untracked() else { return };
+        if self.busy() {
+            return;
+        }
+        spawn_local(async move {
+            match bridge::conversation_branch(&cid, &message_id).await {
+                Ok(c) => {
+                    let id = c.id.clone();
+                    self.conversations.update(|cs| cs.insert(0, c));
+                    self.open(id);
+                    self.notify("Continued in a new chat");
+                }
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
+    /// Shows another version of the chat after an edited message.
+    pub fn show_branch(self, message_id: String, index: usize) {
+        let Some(cid) = self.current.get_untracked() else { return };
+        if self.busy() {
+            return;
+        }
+        spawn_local(async move {
+            match bridge::message_branch(&cid, &message_id, index).await {
+                Ok(ms) => {
+                    if self.current.get_untracked().as_deref() == Some(cid.as_str()) {
+                        self.messages.set(ms);
+                    }
+                }
+                Err(e) => self.notify(e),
+            }
+        });
+    }
+
     pub fn rename(self, id: String, title: String) {
         spawn_local(async move {
             match bridge::conversation_rename(&id, &title).await {
@@ -581,6 +693,9 @@ impl Ctx {
                 sources: vec![],
                 variants: vec![],
                 variant: 0,
+                branch: String::new(),
+                branch_index: 0,
+                branch_count: 0,
             };
             match bridge::message_add(&user).await {
                 Ok(m) => self.messages.update(|ms| ms.push(m)),
@@ -606,7 +721,24 @@ impl Ctx {
                 }
             }
             self.bump(&cid);
-            self.answer(cid, model, run, None).await;
+            let model_for_title = model.clone();
+            self.answer(cid.clone(), model, run, None).await;
+            // A cloud AI names a new chat (on-device models keep the first words).
+            if first_user && !model_for_title.starts_with("device::") {
+                let auto = title_from(&title_src);
+                let still_auto = self.conversations.with_untracked(|cs| {
+                    cs.iter().any(|c| c.id == cid && c.character_id.is_none() && c.title == auto)
+                });
+                if still_auto {
+                    if let Ok(t) = bridge::conversation_title(&cid, &model_for_title).await {
+                        self.conversations.update(|cs| {
+                            if let Some(c) = cs.iter_mut().find(|c| c.id == cid) {
+                                c.title = t.clone();
+                            }
+                        });
+                    }
+                }
+            }
         });
         true
     }
@@ -649,7 +781,8 @@ impl Ctx {
         });
     }
 
-    /// Changes a sent message; everything after it is written again.
+    /// Changes a sent message; the answer is written again. The chat as it was
+    /// stays as an earlier version.
     pub fn edit(self, message_id: String, text: String) {
         let text = text.trim().to_string();
         self.editing.set(None);
@@ -661,15 +794,19 @@ impl Ctx {
         let run = self.next_run();
         self.live.set(Some(Live { run, ..Default::default() }));
         spawn_local(async move {
-            if let Err(e) = bridge::message_edit(&cid, &message_id, &text).await {
-                self.live.set(None);
-                self.notify(e);
-                return;
-            }
+            let edited = match bridge::message_edit(&cid, &message_id, &text).await {
+                Ok(m) => m,
+                Err(e) => {
+                    self.live.set(None);
+                    self.notify(e);
+                    return;
+                }
+            };
+            // The earlier version is kept (‹ 1/2 › on the message).
             self.messages.update(|ms| {
                 if let Some(i) = ms.iter().position(|m| m.id == message_id) {
-                    ms[i].text = text.clone();
-                    ms.truncate(i + 1);
+                    ms.truncate(i);
+                    ms.push(edited);
                 }
             });
             self.answer(cid, model, run, None).await;
@@ -773,6 +910,9 @@ impl Ctx {
                             sources: vec![],
                             variants: vec![],
                             variant: 0,
+                            branch: String::new(),
+                            branch_index: 0,
+                            branch_count: 0,
                         })
                     });
                 }

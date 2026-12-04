@@ -405,7 +405,19 @@ fn Device() -> impl IntoView {
                                         </Show>
                                     }
                                 })}
-                                {m.vision_downloaded.then(|| view! { <span class="status ok">"Can see pictures"</span> })}
+                                {m.vision_downloaded.then(|| {
+                                    let vf = vfile.clone().unwrap_or_default();
+                                    view! {
+                                        <span class="status ok">"Can see pictures"</span>
+                                        <button class="btn" title="Delete the picture support file (the model stays)" on:click=move |_| {
+                                            let vf = vf.clone();
+                                            spawn_local(async move {
+                                                if let Err(e) = bridge::device_delete(&vf).await { c.notify(e); }
+                                                c.reload_providers();
+                                            });
+                                        }>"Remove picture support"</button>
+                                    }
+                                })}
                             </div>
                             {move || vprog.get().map(|p| view! {
                                 <div class="bar"><div class="bar-fill" style=format!("width:{:.1}%", p * 100.0)></div></div>
@@ -755,6 +767,7 @@ fn Data() -> impl IntoView {
                 </Show>
             </div>
             <p class="hint">{concat!("talkdude ", env!("CARGO_PKG_VERSION"), " · GPL-3.0 · github.com/Ariastiadi/talkdude")}</p>
+            <p class="hint">"An honest, laid-back AI chat companion. Based on Lumi AI (MIT) by Looper."</p>
         </div>
     }
 }

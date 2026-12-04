@@ -12,7 +12,7 @@ use crate::bridge;
 use crate::state::Ctx;
 
 const DB: &str = "LumiAI";
-const STORES: &[&str] = &["settings", "conversations", "messages", "characters", "customInstructions"];
+const STORES: &[&str] = &["settings", "conversations", "messages", "characters", "customInstructions", "messageBranches"];
 
 /// Waits for an IndexedDB request.
 async fn done(req: &web_sys::IdbRequest) -> Result<JsValue, JsValue> {
@@ -172,6 +172,37 @@ pub async fn run(c: Ctx) {
             }
         }
         Err(e) => c.notify(format!("Moving your talkdude 1 chats failed: {e}")),
+    }
+    db.close();
+}
+
+async fn extras_done(c: Ctx) {
+    c.settings.update(|s| s.imported_v1_extras = true);
+    let s = c.settings.get_untracked();
+    let _ = bridge::settings_save(&s).await;
+}
+
+/// Chats moved by talkdude 2.0.0–2.0.4 lost their pinned memories, archive,
+/// earlier answers and versions after edits: add those once (nothing removed comes back).
+#[cfg(feature = "web")]
+pub async fn run_extras(c: Ctx) {
+    extras_done(c).await; // the Edge version's old data is gone after the move
+}
+
+#[cfg(not(feature = "web"))]
+pub async fn run_extras(c: Ctx) {
+    if !bridge::in_app() {
+        return;
+    }
+    let Some(db) = open().await else {
+        extras_done(c).await;
+        return;
+    };
+    if let Ok(data) = read_all(&db).await {
+        match bridge::import_v1_extras(&data).await {
+            Ok(()) => c.settings.update(|s| s.imported_v1_extras = true),
+            Err(e) => c.notify(format!("Some talkdude 1 details couldn't be added: {e}")),
+        }
     }
     db.close();
 }

@@ -109,6 +109,48 @@ pub fn add(c: Ctx, files: web_sys::FileList) {
             continue;
         }
         let is_picture = f.type_().starts_with("image/") && !f.type_().contains("svg");
+        // Sound and video go to Gemini as they are (other AIs can't take them).
+        let mime = f.type_();
+        let lower = name.to_ascii_lowercase();
+        let media_mime = if mime.starts_with("audio/") || mime.starts_with("video/") {
+            Some(mime.clone())
+        } else {
+            [(".mp3", "audio/mpeg"), (".m4a", "audio/mp4"), (".wav", "audio/wav"), (".ogg", "audio/ogg"), (".opus", "audio/ogg"),
+             (".flac", "audio/flac"), (".aac", "audio/aac"), (".mp4", "video/mp4"), (".mov", "video/quicktime"), (".webm", "video/webm"),
+             (".mkv", "video/x-matroska"), (".3gp", "video/3gpp")]
+                .iter()
+                .find(|(e, _)| lower.ends_with(e))
+                .map(|(_, m)| m.to_string())
+        };
+        if let Some(mm) = media_mime {
+            if c.gemini_model().is_none() {
+                c.notify(format!("{name}: sound and video files work with Gemini models. Pick a Gemini model first."));
+                continue;
+            }
+            if f.size() > 15.0 * 1024.0 * 1024.0 {
+                c.notify(format!("{name} is too big for Gemini here (over 15 MB)."));
+                continue;
+            }
+            let tag = format!("{name}#{}", js_sys::Math::random());
+            c.attachments.update(|a| a.push(Attachment::Reading(tag.clone())));
+            spawn_local(async move {
+                let result = bytes_of(&f).await.map(|b| {
+                    Attachment::Picture(name.clone(), Image { mime: mm.clone(), data: base64::engine::general_purpose::STANDARD.encode(b) })
+                });
+                c.attachments.update(|a| {
+                    if let Some(i) = a.iter().position(|x| matches!(x, Attachment::Reading(t) if *t == tag)) {
+                        match result {
+                            Ok(att) => a[i] = att,
+                            Err(e) => {
+                                a.remove(i);
+                                c.notify(e);
+                            }
+                        }
+                    }
+                });
+            });
+            continue;
+        }
         if is_picture {
             if room == 0 {
                 c.notify("Up to 6 pictures per message.");

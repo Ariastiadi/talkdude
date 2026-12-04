@@ -130,9 +130,14 @@ fn Brand() -> impl IntoView {
 #[component]
 fn Sidebar() -> impl IntoView {
     let c = ctx();
-    let pinned = move || c.conversations.with(|v| v.iter().filter(|x| x.pinned).cloned().collect::<Vec<_>>());
-    let others = move || c.conversations.with(|v| v.iter().filter(|x| !x.pinned).cloned().collect::<Vec<_>>());
+    let pinned = move || c.conversations.with(|v| v.iter().filter(|x| x.pinned && !x.archived).cloned().collect::<Vec<_>>());
+    let others = move || c.conversations.with(|v| v.iter().filter(|x| !x.pinned && !x.archived).cloned().collect::<Vec<_>>());
+    let archived = move || c.conversations.with(|v| v.iter().filter(|x| x.archived).cloned().collect::<Vec<_>>());
+    let show_archived = RwSignal::new(false);
     let count = move || c.selected.with(|s| s.len());
+    let all_archived = move || {
+        c.selected.with(|sel| !sel.is_empty() && c.conversations.with(|cs| sel.iter().all(|id| cs.iter().any(|x| &x.id == id && x.archived))))
+    };
     view! {
         <aside class="sidebar">
             <div class="side-top">
@@ -167,6 +172,19 @@ fn Sidebar() -> impl IntoView {
                 <For each=others key=|cv| (cv.id.clone(), cv.title.clone(), cv.pinned) let(cv)>
                     <ConvRow cv=cv />
                 </For>
+                <Show when=move || !archived().is_empty()>
+                    <button class="side-label archived-toggle" aria-expanded=move || show_archived.get().to_string()
+                        on:click=move |_| show_archived.update(|o| *o = !*o)>
+                        {icons::archive()}
+                        <span>{move || format!("Archived ({})", archived().len())}</span>
+                        <span class="chev">{move || if show_archived.get() || !c.search.with(|s| s.trim().is_empty()) { "▾" } else { "▸" }}</span>
+                    </button>
+                    <Show when=move || show_archived.get() || !c.search.with(|s| s.trim().is_empty())>
+                        <For each=archived key=|cv| (cv.id.clone(), cv.title.clone(), cv.archived) let(cv)>
+                            <ConvRow cv=cv />
+                        </For>
+                    </Show>
+                </Show>
                 <Show when=move || c.loaded.get() && c.conversations.with(|v| v.is_empty())>
                     <p class="side-empty">{move || if c.search.with(|s| s.trim().is_empty()) { "Your chats will show up here." } else { "No chats found." }}</p>
                 </Show>
@@ -183,6 +201,9 @@ fn Sidebar() -> impl IntoView {
                     <span class="select-count">{move || format!("{} selected", count())}</span>
                     <button class="icon-btn small" title="Pin or unpin" aria-label="Pin selected" disabled=move || count() == 0
                         on:click=move |_| c.pin_selected()>{icons::pin()}</button>
+                    <button class="icon-btn small" title=move || if all_archived() { "Bring back from the archive" } else { "Archive" }
+                        aria-label=move || if all_archived() { "Unarchive selected" } else { "Archive selected" } disabled=move || count() == 0
+                        on:click=move |_| c.archive_selected()>{icons::archive()}</button>
                     <button class="icon-btn small danger-icon" title="Delete" aria-label="Delete selected" disabled=move || count() == 0
                         on:click=move |_| c.delete_selected()>{icons::trash()}</button>
                     <button class="icon-btn small" title="Cancel" aria-label="Cancel selection"
@@ -202,8 +223,10 @@ fn ConvRow(cv: talkdude_core::Conversation) -> impl IntoView {
     let avatar = cv.character_id.as_ref().and_then(|ch| c.character_of(ch)).map(|ch| ch.avatar);
     let title = cv.title.clone();
     let pinned = cv.pinned;
+    let archived = cv.archived;
     let (id_active, id_sel, id_sel2, id_open, id_pin, id_del, id_ren) =
         (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+    let id_arc = id.clone();
     let is_selected = Signal::derive(move || c.selected.with(|s| s.contains(&id_sel)));
     let toggle = move || {
         let id = id_sel2.clone();
@@ -285,18 +308,25 @@ fn ConvRow(cv: talkdude_core::Conversation) -> impl IntoView {
             </Show>
             <Show when=move || !c.selecting.get()>
                 {
-                    let (id_pin, id_del) = (id_pin.clone(), id_del.clone());
+                    let (id_pin, id_del, id_arc) = (id_pin.clone(), id_del.clone(), id_arc.clone());
                     view! {
                         <Show
                             when=move || confirm.get()
                             fallback={
                                 let id_pin = id_pin.clone();
+                                let id_arc = id_arc.clone();
                                 move || {
                                     let p = id_pin.clone();
+                                    let a = id_arc.clone();
                                     view! {
                                         <div class="conv-actions">
-                                            <button class="icon-btn small" class:on=pinned title=if pinned { "Unpin" } else { "Pin" } aria-label=if pinned { "Unpin" } else { "Pin" }
-                                                on:click=move |_| c.toggle_pin(p.clone())>{icons::pin()}</button>
+                                            {(!archived).then(|| view! {
+                                                <button class="icon-btn small" class:on=pinned title=if pinned { "Unpin" } else { "Pin" } aria-label=if pinned { "Unpin" } else { "Pin" }
+                                                    on:click=move |_| c.toggle_pin(p.clone())>{icons::pin()}</button>
+                                            })}
+                                            <button class="icon-btn small" class:on=archived title=if archived { "Bring back from the archive" } else { "Archive" }
+                                                aria-label=if archived { "Unarchive" } else { "Archive" }
+                                                on:click=move |_| c.toggle_archive(a.clone())>{icons::archive()}</button>
                                             <button class="icon-btn small" title="Rename" aria-label="Rename"
                                                 on:click=move |_| renaming.set(true)>{icons::pencil()}</button>
                                             <button class="icon-btn small" title="Delete chat" aria-label="Delete chat"
@@ -397,6 +427,13 @@ fn Header() -> impl IntoView {
                 <button class="icon-btn memory-btn" title="Memory: what talkdude knows about you" aria-label="Memory"
                     on:click=move |_| c.open_settings(SettingsTab::Memory)>{icons::spark()}</button>
                 <Show when=move || c.current.get().is_some()>
+                    <button class="icon-btn pins-btn" class:on=move || !c.chat_memories().is_empty()
+                        title="Pinned memories: always sent to the AI in this chat" aria-label="Pinned memories"
+                        on:click=move |_| c.pins_open.update(|o| *o = !*o)>{icons::pin()}
+                        {move || { let n = c.chat_memories().len(); (n > 0).then(|| view! { <span class="pin-count">{n}</span> }) }}
+                    </button>
+                </Show>
+                <Show when=move || c.current.get().is_some()>
                     <button class="icon-btn export-btn" title="Save this chat as a file" aria-label="Export chat" on:click=move |_| {
                         let Some(id) = c.current.get_untracked() else { return };
                         spawn_local(async move {
@@ -408,7 +445,64 @@ fn Header() -> impl IntoView {
                     }>{icons::export()}</button>
                 </Show>
             </Show>
+            <Show when=move || c.pins_open.get() && c.current.get().is_some()>
+                <PinsPanel />
+            </Show>
         </header>
+    }
+}
+
+/// The open chat's pinned memories: always sent to the AI in this chat.
+#[component]
+fn PinsPanel() -> impl IntoView {
+    let c = ctx();
+    let draft = RwSignal::new(String::new());
+    let add = move || {
+        let t = draft.get_untracked();
+        if !t.trim().is_empty() {
+            c.pin_to_chat(t);
+            draft.set(String::new());
+        }
+    };
+    // A new chat closes the panel.
+    let opened_in = c.current.get_untracked();
+    Effect::new(move |_| {
+        if c.current.get() != opened_in {
+            c.pins_open.set(false);
+        }
+    });
+    view! {
+        <div class="pins-panel" role="dialog" aria-label="Pinned memories">
+            <div class="pins-head">
+                <strong>"Pinned memories"</strong>
+                <button class="icon-btn small" aria-label="Close" data-close="" on:click=move |_| c.pins_open.set(false)>{icons::close()}</button>
+            </div>
+            <p class="hint">"Always sent to the AI in this chat. Pin a message with its pin button, or add a note here."</p>
+            <div class="pins-list">
+                {move || {
+                    let list = c.chat_memories();
+                    if list.is_empty() {
+                        view! { <p class="tools-empty">"Nothing pinned yet."</p> }.into_any()
+                    } else {
+                        list.into_iter().map(|m| {
+                            let id = m.id.clone();
+                            view! {
+                                <div class="pin-row">
+                                    <span class="pin-text">{m.text.clone()}</span>
+                                    <button class="icon-btn small" title="Unpin" aria-label="Unpin" on:click=move |_| c.unpin_from_chat(id.clone())>{icons::close()}</button>
+                                </div>
+                            }
+                        }).collect_view().into_any()
+                    }
+                }}
+            </div>
+            <div class="pins-add">
+                <input type="text" placeholder="Add a memory…" aria-label="Add a memory" prop:value=move || draft.get()
+                    on:input=move |ev| draft.set(event_target_value(&ev))
+                    on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Enter" { ev.prevent_default(); add(); } />
+                <button class="btn" on:click=move |_| add()>"Add"</button>
+            </div>
+        </div>
     }
 }
 
@@ -529,7 +623,18 @@ fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
         <div class="msg" class:user=is_user class:model=!is_user>
             {(is_user && !images.is_empty()).then(|| view! {
                 <div class="msg-images">
-                    {images.iter().map(|i| view! { <img class="msg-img" src=format!("data:{};base64,{}", i.mime, i.data) alt="Attached picture" /> }).collect_view()}
+                    {images.iter().map(|i| {
+                        let src = format!("data:{};base64,{}", i.mime, i.data);
+                        if i.mime.starts_with("audio/") {
+                            view! { <audio class="msg-audio" controls=true src=src></audio> }.into_any()
+                        } else if i.mime.starts_with("video/") {
+                            view! { <video class="msg-video" controls=true src=src></video> }.into_any()
+                        } else if i.mime.starts_with("image/") {
+                            view! { <img class="msg-img" src=src alt="Attached picture" /> }.into_any()
+                        } else {
+                            view! { <span class="file-chip">{icons::doc()}"PDF"</span> }.into_any()
+                        }
+                    }).collect_view()}
                 </div>
             })}
             {(!files.is_empty()).then(|| view! {
@@ -593,8 +698,8 @@ fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
                         {real.then(|| view! {
                             <button class="icon-btn small" title="Edit this answer" aria-label="Edit reply" disabled=move || c.busy()
                                 on:click=move |_| { reply_draft.set(t3.clone()); c.editing_reply.set(Some(id3.clone())); }>{icons::pencil()}</button>
-                            <button class="icon-btn small" title="Pin to memory (talkdude remembers it in later chats)" aria-label="Pin to memory"
-                                on:click=move |_| c.pin_to_memory(t4.clone())>{icons::pin()}</button>
+                            <button class="icon-btn small" title="Pin to this chat's memory (always sent to the AI here)" aria-label="Pin to memory"
+                                on:click=move |_| c.pin_to_chat(t4.clone())>{icons::pin()}</button>
                         })}
                     }
                 })}
@@ -615,12 +720,37 @@ fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
                     <button class="icon-btn small regen-btn" title="Write again" aria-label="Write again"
                         disabled=move || c.busy() on:click=move |_| c.regenerate()>{icons::redo()}</button>
                 })}
-                {(is_user && last_user && !m.id.starts_with("local-")).then(|| {
+                {(!is_user && !m.id.starts_with("local-")).then(|| {
                     let mid = m.id.clone();
-                    let t = m.text.clone();
                     view! {
-                        <button class="icon-btn small edit-btn" title="Edit" aria-label="Edit" disabled=move || c.busy()
+                        <button class="icon-btn small" title="Continue from here in a new chat" aria-label="Continue in a new chat"
+                            disabled=move || c.busy() on:click=move |_| c.branch_to_new_chat(mid.clone())>{icons::branch()}</button>
+                    }
+                })}
+                {(is_user && m.branch_count > 1).then(|| {
+                    let (id_a, id_b) = (m.id.clone(), m.id.clone());
+                    let (cur, total) = (m.branch_index, m.branch_count);
+                    view! {
+                        <span class="variants" title="Versions of the chat after this message was edited">
+                            <button class="icon-btn small" aria-label="Previous chat version" disabled={move || cur == 0 || c.busy()}
+                                on:click=move |_| c.show_branch(id_a.clone(), cur.saturating_sub(1))>"‹"</button>
+                            <span class="variant-count">{format!("{}/{}", cur + 1, total)}</span>
+                            <button class="icon-btn small" aria-label="Next chat version" disabled={move || cur + 1 >= total || c.busy()}
+                                on:click=move |_| c.show_branch(id_b.clone(), cur + 1)>"›"</button>
+                        </span>
+                    }
+                })}
+                {(is_user && !m.id.starts_with("local-")).then(|| {
+                    let (mid, mid2) = (m.id.clone(), m.id.clone());
+                    let (t, t2) = (m.text.clone(), m.text.clone());
+                    let again = !last_user && !t2.trim().is_empty();
+                    view! {
+                        <button class="icon-btn small edit-btn" title="Edit (the chat as it is now stays as a version)" aria-label="Edit" disabled=move || c.busy()
                             on:click=move |_| { draft.set(t.clone()); c.editing.set(Some(mid.clone())); }>{icons::pencil()}</button>
+                        {again.then(|| view! {
+                            <button class="icon-btn small" title="Ask again from here (the chat as it is now stays as a version)" aria-label="Ask again"
+                                disabled=move || c.busy() on:click=move |_| c.edit(mid2.clone(), t2.clone())>{icons::redo()}</button>
+                        })}
                     }
                 })}
             </div>
@@ -663,7 +793,13 @@ fn Chat() -> impl IntoView {
 
     let live_view = move || {
         c.live.get().filter(|l| Some(&l.conversation_id) == c.current.get().as_ref() || l.conversation_id.is_empty()).map(|l| {
-            let html = markdown::render(&l.text);
+            // "[[remember: …]]" is for the app, not for reading.
+            let shown = match l.text.find("[[") {
+                Some(i) if l.text[i..].to_ascii_lowercase().trim_start_matches('[').trim_start().starts_with("remember")
+                    || l.text[i..].to_ascii_lowercase().trim_start_matches('[').trim_start().starts_with("ingat") => &l.text[..i],
+                _ => l.text.as_str(),
+            };
+            let html = markdown::render(shown);
             view! {
                 <div class="msg model live">
                     {(!l.thinking.is_empty()).then(|| view! {
@@ -839,6 +975,10 @@ fn Composer() -> impl IntoView {
                         let remove = move |_| c.attachments.update(|v| { if i < v.len() { v.remove(i); } });
                         match a {
                             Attachment::Reading(_) => view! { <span class="file-chip reading">{icons::doc()}"Reading…"</span> }.into_any(),
+                            Attachment::Picture(name, img) if !img.mime.starts_with("image/") => view! {
+                                <span class="file-chip">{if img.mime.starts_with("video/") { icons::camera().into_any() } else { icons::speaker().into_any() }}{name.clone()}
+                                    <button class="chip-x" aria-label="Remove file" on:click=remove>{icons::close()}</button></span>
+                            }.into_any(),
                             Attachment::Picture(_, img) => view! {
                                 <span class="pic-chip"><img src=format!("data:{};base64,{}", img.mime, img.data) alt="Picture to send" />
                                     <button class="chip-x" aria-label="Remove picture" on:click=remove>{icons::close()}</button></span>
@@ -853,7 +993,7 @@ fn Composer() -> impl IntoView {
             </Show>
             <div class="composer">
                 <input type="file" multiple class="hidden-input" tabindex="-1" aria-hidden="true" node_ref=picker
-                    accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.xml,.html,.htm,.log,.yaml,.yml,.toml,.ini,.rs,.py,.js,.ts,.tsx,.jsx,.java,.kt,.c,.cpp,.h,.cs,.go,.php,.rb,.swift,.sql,.sh"
+                    accept="image/*,audio/*,video/*,.pdf,.docx,.txt,.md,.csv,.json,.xml,.html,.htm,.log,.yaml,.yml,.toml,.ini,.rs,.py,.js,.ts,.tsx,.jsx,.java,.kt,.c,.cpp,.h,.cs,.go,.php,.rb,.swift,.sql,.sh"
                     on:change=move |ev| {
                         let input: web_sys::HtmlInputElement = event_target(&ev);
                         if let Some(files) = input.files() { files::add(c, files); }

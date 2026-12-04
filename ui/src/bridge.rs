@@ -9,7 +9,7 @@ use wasm_bindgen::prelude::*;
 
 use talkdude_core::characters::{Character, Persona};
 use talkdude_core::memory::Note;
-use talkdude_core::{AnswerOptions, Conversation, FileText, Message, Provider, StreamEvent};
+use talkdude_core::{AnswerOptions, Conversation, FileText, Message, PinnedMemory, Provider, StreamEvent};
 
 #[cfg(not(feature = "web"))]
 #[wasm_bindgen]
@@ -112,6 +112,7 @@ pub struct Settings {
     #[serde(default = "one")]
     pub speech_rate: f32,
     pub imported_v1: bool,
+    pub imported_v1_extras: bool,
     pub stt_model: String,
     pub stt_language: String,
     #[serde(default = "high")]
@@ -135,6 +136,7 @@ impl Default for Settings {
             auto_read: false,
             speech_rate: 1.0,
             imported_v1: false,
+            imported_v1_extras: false,
             stt_model: "tiny".into(),
             stt_language: "auto".into(),
             thinking_level: "high".into(),
@@ -299,8 +301,26 @@ pub async fn conversations_delete_all() -> Result<(), String> {
 pub async fn message_add(m: &Message) -> Result<Message, String> {
     call("td_message_add", args! { "message": m }).await
 }
-pub async fn message_edit(conversation_id: &str, message_id: &str, text: &str) -> Result<(), String> {
-    call0("td_message_edit", args! { "conversationId": conversation_id, "messageId": message_id, "text": text }).await
+pub async fn message_edit(conversation_id: &str, message_id: &str, text: &str) -> Result<Message, String> {
+    call("td_message_edit", args! { "conversationId": conversation_id, "messageId": message_id, "text": text }).await
+}
+pub async fn message_branch(conversation_id: &str, message_id: &str, index: usize) -> Result<Vec<Message>, String> {
+    call("td_message_branch", args! { "conversationId": conversation_id, "messageId": message_id, "index": index }).await
+}
+pub async fn conversation_branch(conversation_id: &str, message_id: &str) -> Result<Conversation, String> {
+    call("td_conversation_branch", args! { "conversationId": conversation_id, "messageId": message_id }).await
+}
+pub async fn conversation_title(conversation_id: &str, model: &str) -> Result<String, String> {
+    call("td_conversation_title", args! { "conversationId": conversation_id, "model": model }).await
+}
+pub async fn conversations_archive(ids: &[String], archived: bool) -> Result<(), String> {
+    call0("td_conversations_archive", args! { "ids": ids, "archived": archived }).await
+}
+pub async fn chat_memory_add(conversation_id: &str, text: &str) -> Result<Vec<PinnedMemory>, String> {
+    call("td_chat_memory_add", args! { "conversationId": conversation_id, "text": text }).await
+}
+pub async fn chat_memory_remove(conversation_id: &str, id: &str) -> Result<Vec<PinnedMemory>, String> {
+    call("td_chat_memory_remove", args! { "conversationId": conversation_id, "id": id }).await
 }
 pub async fn messages_truncate(conversation_id: &str, message_id: &str) -> Result<(), String> {
     call0("td_messages_truncate", args! { "conversationId": conversation_id, "messageId": message_id }).await
@@ -346,6 +366,10 @@ pub async fn device_cancel(file: &str) -> Result<(), String> {
 }
 pub async fn import_v1(data: &serde_json::Value) -> Result<ImportSummary, String> {
     call("td_import_v1", args! { "data": data }).await
+}
+#[cfg_attr(feature = "web", allow(dead_code))]
+pub async fn import_v1_extras(data: &serde_json::Value) -> Result<(), String> {
+    call0("td_import_v1_extras", args! { "data": data }).await
 }
 
 /// Downloads a model file; `on_progress` gets the bytes written so far.
