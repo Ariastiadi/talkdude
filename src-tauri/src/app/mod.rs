@@ -18,7 +18,7 @@ use talkdude_app::store::Store;
 use talkdude_app::{App, DeviceJob, DeviceModelInfo, Emit, Host, ImportSummary, RestoreSummary, Settings};
 use talkdude_core::characters::{Character, Persona};
 use talkdude_core::memory::Note;
-use talkdude_core::{AnswerOptions, Conversation, FileText, Message, PinnedMemory, Provider, StreamEvent};
+use talkdude_core::{AnswerOptions, ChatTools, Conversation, FileText, Image, Message, PinnedMemory, Provider, StreamEvent};
 
 use secrets::Secrets;
 
@@ -194,6 +194,26 @@ pub async fn td_conversation_title(state: State<'_, AppState>, conversation_id: 
 #[tauri::command(async)]
 pub fn td_conversations_archive(state: State<'_, AppState>, ids: Vec<String>, archived: bool) -> Result<(), String> {
     state.conversations_archive(&ids, archived)
+}
+
+#[tauri::command(async)]
+pub fn td_conversation_tools(state: State<'_, AppState>, id: String, tools: ChatTools) -> Result<(), String> {
+    state.conversation_tools(&id, tools)
+}
+
+#[tauri::command]
+pub async fn td_gemini_upload_start(state: State<'_, AppState>, provider_id: String, name: String, mime: String, size: u64) -> Result<String, String> {
+    state.gemini_upload_start(&provider_id, &name, &mime, size).await
+}
+
+#[tauri::command]
+pub async fn td_gemini_upload_chunk(state: State<'_, AppState>, upload_id: String, offset: u64, data: String, last: bool) -> Result<Option<Image>, String> {
+    state.gemini_upload_chunk(&upload_id, offset, &data, last).await
+}
+
+#[tauri::command]
+pub fn td_gemini_upload_cancel(state: State<'_, AppState>, upload_id: String) {
+    state.gemini_upload_cancel(&upload_id)
 }
 
 #[tauri::command(async)]
