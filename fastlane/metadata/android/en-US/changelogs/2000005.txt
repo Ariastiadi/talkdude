@@ -1,0 +1,1 @@
+Everything from talkdude 1 is back: archive chats, pinned memories per chat, edit any message and flip between versions of the chat, continue from an answer in a new chat, AI-written chat titles, copy a character, sound and video files for Gemini. Chats moved from talkdude 1 get back their pins, archive and earlier versions.
