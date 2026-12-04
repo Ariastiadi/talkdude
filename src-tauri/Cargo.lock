@@ -5603,7 +5603,7 @@ checksum = "c0e973b34477b7823833469eb0f5a3a60370fef7a453e02d751b59180d0a5a05"
 
 [[package]]
 name = "talkdude"
-version = "2.0.4"
+version = "2.0.5"
 dependencies = [
  "base64 0.22.1",
  "keyring",
@@ -5629,7 +5629,7 @@ dependencies = [
 
 [[package]]
 name = "talkdude-app"
-version = "2.0.4"
+version = "2.0.5"
 dependencies = [
  "base64 0.22.1",
  "boa_engine",
@@ -5654,7 +5654,7 @@ dependencies = [
 
 [[package]]
 name = "talkdude-core"
-version = "2.0.4"
+version = "2.0.5"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
