@@ -1,6 +1,6 @@
 [package]
 name = "talkdude-ui"
-version = "2.0.5"
+version = "2.0.6"
 description = "talkdude screen, written in Rust (Leptos) and compiled to WebAssembly"
 edition = "2021"
 license = "GPL-3.0-or-later"
