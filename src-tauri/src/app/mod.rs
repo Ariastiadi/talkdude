@@ -18,7 +18,7 @@ use talkdude_app::store::Store;
 use talkdude_app::{App, DeviceJob, DeviceModelInfo, Emit, Host, ImportSummary, RestoreSummary, Settings};
 use talkdude_core::characters::{Character, Persona};
 use talkdude_core::memory::Note;
-use talkdude_core::{AnswerOptions, Conversation, FileText, Message, Provider, StreamEvent};
+use talkdude_core::{AnswerOptions, Conversation, FileText, Message, PinnedMemory, Provider, StreamEvent};
 
 use secrets::Secrets;
 
@@ -172,8 +172,38 @@ pub fn td_message_add(state: State<'_, AppState>, message: Message) -> Result<Me
 }
 
 #[tauri::command]
-pub fn td_message_edit(state: State<'_, AppState>, conversation_id: String, message_id: String, text: String) -> Result<(), String> {
+pub fn td_message_edit(state: State<'_, AppState>, conversation_id: String, message_id: String, text: String) -> Result<Message, String> {
     state.message_edit(&conversation_id, &message_id, &text)
+}
+
+#[tauri::command(async)]
+pub fn td_message_branch(state: State<'_, AppState>, conversation_id: String, message_id: String, index: usize) -> Result<Vec<Message>, String> {
+    state.message_branch(&conversation_id, &message_id, index)
+}
+
+#[tauri::command(async)]
+pub fn td_conversation_branch(state: State<'_, AppState>, conversation_id: String, message_id: String) -> Result<Conversation, String> {
+    state.conversation_branch(&conversation_id, &message_id)
+}
+
+#[tauri::command]
+pub async fn td_conversation_title(state: State<'_, AppState>, conversation_id: String, model: String) -> Result<String, String> {
+    state.conversation_title(&conversation_id, &model).await
+}
+
+#[tauri::command(async)]
+pub fn td_conversations_archive(state: State<'_, AppState>, ids: Vec<String>, archived: bool) -> Result<(), String> {
+    state.conversations_archive(&ids, archived)
+}
+
+#[tauri::command(async)]
+pub fn td_chat_memory_add(state: State<'_, AppState>, conversation_id: String, text: String) -> Result<Vec<PinnedMemory>, String> {
+    state.chat_memory_add(&conversation_id, &text)
+}
+
+#[tauri::command(async)]
+pub fn td_chat_memory_remove(state: State<'_, AppState>, conversation_id: String, id: String) -> Result<Vec<PinnedMemory>, String> {
+    state.chat_memory_remove(&conversation_id, &id)
 }
 
 #[tauri::command]
@@ -307,4 +337,9 @@ pub fn td_device_models(state: State<'_, AppState>) -> Vec<DeviceModelInfo> {
 #[tauri::command(async)]
 pub fn td_import_v1(state: State<'_, AppState>, data: serde_json::Value) -> Result<ImportSummary, String> {
     state.import_v1(data)
+}
+
+#[tauri::command(async)]
+pub fn td_import_v1_extras(state: State<'_, AppState>, data: serde_json::Value) -> Result<(), String> {
+    state.import_v1_extras(data)
 }
