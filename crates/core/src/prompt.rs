@@ -137,6 +137,9 @@ mod tests {
             sources: vec![],
             variants: vec![],
             variant: 0,
+            branch: String::new(),
+            branch_index: 0,
+            branch_count: 0,
         };
         let t = turns_from(&[m], 1000);
         assert_eq!(t[0].text, "[Attached file: a.txt]\nhello\n[End of file]\n\nSummarise");

@@ -97,6 +97,16 @@ pub const PRESETS: &[Preset] = &[
         needs_key: true,
     },
     Preset {
+        key: "openrouter",
+        name: "OpenRouter (all models)",
+        kind: ProviderKind::Openai,
+        base_url: "https://openrouter.ai/api/v1",
+        models: &["openai/gpt-4.1-mini", "anthropic/claude-sonnet-4.5", "deepseek/deepseek-chat-v3.1"],
+        key_url: "https://openrouter.ai/keys",
+        free: false,
+        needs_key: true,
+    },
+    Preset {
         key: "custom",
         name: "Other OpenAI-compatible",
         kind: ProviderKind::Openai,

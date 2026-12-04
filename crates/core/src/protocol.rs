@@ -38,6 +38,12 @@ fn is_image(img: &Image) -> bool {
     img.mime.starts_with("image/")
 }
 
+/// What Gemini can take as a file in the message: pictures, sound, video and PDF.
+pub fn is_gemini_media(img: &Image) -> bool {
+    let m = img.mime.as_str();
+    m.starts_with("image/") || m.starts_with("audio/") || m.starts_with("video/") || m == "application/pdf"
+}
+
 /// Gemini/Gemma models that stream their thinking when asked.
 pub fn gemini_thinks(model: &str) -> bool {
     (model.starts_with("gemini-2.5") || model.starts_with("gemini-3") || model.starts_with("gemma-4"))
@@ -120,7 +126,7 @@ pub fn build_request(
                         parts.push(json!({ "text": t.text }));
                     }
                     if t.role == Role::User {
-                        for img in t.images.iter().filter(|i| is_image(i)) {
+                        for img in t.images.iter().filter(|i| is_gemini_media(i)) {
                             parts.push(json!({ "inlineData": { "mimeType": img.mime, "data": img.data } }));
                         }
                     }

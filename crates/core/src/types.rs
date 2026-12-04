@@ -163,7 +163,26 @@ pub struct Conversation {
     pub character_id: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    /// Hidden from the main list (still searchable).
+    #[serde(default)]
+    pub archived: bool,
+    /// Pinned memories: always sent to the AI in this chat.
+    #[serde(default)]
+    pub memories: Vec<PinnedMemory>,
 }
+
+/// A fact pinned to one chat.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedMemory {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub created: i64,
+}
+
+/// Most pinned memories one chat keeps.
+pub const MAX_PINNED: usize = 15;
 
 /// A saved message.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -191,6 +210,15 @@ pub struct Message {
     /// Which of `variants` is shown.
     #[serde(default)]
     pub variant: usize,
+    /// An edited message starts versions of the chat from here on ("‹ 1/2 ›"):
+    /// all versions share this id. Empty when it was never edited.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// Which version this is, and how many there are (filled in when loading).
+    #[serde(default)]
+    pub branch_index: usize,
+    #[serde(default)]
+    pub branch_count: usize,
 }
 
 /// One version of an answer.
@@ -272,7 +300,7 @@ mod tests {
     fn variants() {
         let mut m = Message {
             id: "m".into(), conversation_id: "c".into(), role: Role::Model, text: "one".into(), thinking: String::new(),
-            images: vec![], error: None, created: 0, files: vec![], sources: vec![], variants: vec![], variant: 0,
+            images: vec![], error: None, created: 0, files: vec![], sources: vec![], variants: vec![], variant: 0, branch: String::new(), branch_index: 0, branch_count: 0,
         };
         m.push_variant(Variant { text: "two".into(), ..Default::default() });
         assert_eq!((m.text.as_str(), m.variants.len(), m.variant), ("two", 2, 1));

@@ -432,6 +432,43 @@ pub fn parse_extracted(reply: &str) -> Vec<String> {
         .collect()
 }
 
+/// The user seems to ask the AI to remember something (when no command matched).
+pub fn asks_to_remember(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["remember", "memor", "ingat", "simpan", "catat", "jangan lupa", "keep in mind", "note this", "note that"].iter().any(|w| t.contains(w))
+}
+
+/// Asked for when [`asks_to_remember`]: the AI adds the fact in a tag the app saves.
+pub const REMEMBER_TAG_RULE: &str = "If the user asks you to remember something about them, also add one line at the very end: [[remember: <the fact, short, in third person>]]";
+
+/// Takes "[[remember: …]]" lines out of an answer and returns the facts.
+pub fn take_remember_tags(text: &str) -> (String, Vec<String>) {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?i)\[\[\s*(?:remember|ingat)\s*:\s*([^\]]{3,300})\]\]\s*").unwrap());
+    let facts: Vec<String> = re.captures_iter(text).filter_map(|c| c.get(1)).map(|m| m.as_str().trim().to_string()).collect();
+    if facts.is_empty() {
+        return (text.to_string(), facts);
+    }
+    (re.replace_all(text, "").trim_end().to_string(), facts)
+}
+
+/// A chat title from a model's reply: one line, no quotes or markdown.
+pub fn clean_title(reply: &str) -> String {
+    let line = reply.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let t = line
+        .trim_start_matches(|c: char| c == '#' || c == '*' || c == '-' || c.is_whitespace())
+        .trim_start_matches("Title:")
+        .trim_start_matches("title:")
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '*' | '`' | '“' | '”' | '«' | '»'))
+        .trim_end_matches('.')
+        .trim();
+    if t.chars().count() > 80 {
+        return String::new();
+    }
+    t.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +543,19 @@ mod tests {
         assert!(is_personal("namaku Ari"));
         assert!(worth_learning("I really like long walks"));
         assert!(!worth_learning("ok thanks"));
+    }
+
+    #[test]
+    fn remember_tags_and_titles() {
+        let (t, f) = take_remember_tags("Sure, noted!\n[[remember: The user likes jazz]]\n");
+        assert_eq!(t, "Sure, noted!");
+        assert_eq!(f, vec!["The user likes jazz"]);
+        let (t, f) = take_remember_tags("Nothing here");
+        assert_eq!((t.as_str(), f.len()), ("Nothing here", 0));
+        assert!(asks_to_remember("Tolong ingat aku suka kopi"));
+        assert!(!asks_to_remember("What is 2+2?"));
+        assert_eq!(clean_title("\"Trip to Bali\"\n"), "Trip to Bali");
+        assert_eq!(clean_title("**Title: Cooking rice.**"), "Cooking rice");
+        assert_eq!(clean_title(&"x".repeat(100)), "");
     }
 }
