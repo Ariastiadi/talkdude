@@ -242,6 +242,88 @@ pub async fn list_models(client: &reqwest::Client, ep: &Endpoint<'_>, free_only:
     Ok(crate::protocol::parse_models(ep.kind, &body, free_only))
 }
 
+// === Gemini Files API (big sound, video and PDF files, kept 48 hours) ===
+
+/// Where uploads go for this Gemini base URL ("…/v1beta" → "…/upload/v1beta/files").
+pub fn upload_url(base_url: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    match base.rsplit_once('/') {
+        Some((origin, version)) if version.starts_with('v') => format!("{origin}/upload/{version}/files"),
+        _ => format!("{base}/upload/v1beta/files"),
+    }
+}
+
+/// Starts a resumable upload; returns the address the file's pieces go to.
+pub async fn upload_start(client: &reqwest::Client, base_url: &str, api_key: &str, name: &str, mime: &str, size: u64) -> Result<String, String> {
+    let resp = client
+        .post(upload_url(base_url))
+        .header("x-goog-api-key", api_key)
+        .header("X-Goog-Upload-Protocol", "resumable")
+        .header("X-Goog-Upload-Command", "start")
+        .header("X-Goog-Upload-Header-Content-Length", size.to_string())
+        .header("X-Goog-Upload-Header-Content-Type", mime)
+        .header("Content-Type", "application/json")
+        .body(serde_json::json!({ "file": { "display_name": name } }).to_string())
+        .send()
+        .await
+        .map_err(|_| "Could not reach Gemini to upload the file. Check your internet connection.".to_string())?;
+    let status = resp.status().as_u16();
+    let url = resp.headers().get("x-goog-upload-url").and_then(|v| v.to_str().ok()).map(String::from);
+    if !(200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(friendly_http_error(status, &body, "Gemini"));
+    }
+    url.ok_or_else(|| "Gemini didn't accept the upload.".to_string())
+}
+
+/// Sends one piece of the file. The last one finishes the upload and returns Gemini's file record.
+pub async fn upload_chunk(client: &reqwest::Client, url: &str, offset: u64, bytes: Vec<u8>, last: bool) -> Result<Option<serde_json::Value>, String> {
+    let resp = client
+        .post(url)
+        .header("X-Goog-Upload-Command", if last { "upload, finalize" } else { "upload" })
+        .header("X-Goog-Upload-Offset", offset.to_string())
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|_| "The upload stopped. Check your internet connection and try again.".to_string())?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(friendly_http_error(status, &body, "Gemini"));
+    }
+    if !last {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "Gemini sent an unexpected reply.".to_string())?;
+    Ok(Some(v["file"].clone()))
+}
+
+/// Waits until Gemini has finished preparing a file (videos take a while).
+pub async fn wait_for_file(client: &reqwest::Client, base_url: &str, api_key: &str, mut file: serde_json::Value) -> Result<serde_json::Value, String> {
+    let base = base_url.trim().trim_end_matches('/').to_string();
+    for _ in 0..200 {
+        match file["state"].as_str().unwrap_or("ACTIVE") {
+            "ACTIVE" => return Ok(file),
+            "FAILED" => return Err("Gemini couldn't process this file.".into()),
+            _ => {}
+        }
+        sleep(Duration::from_secs(3)).await;
+        let name = file["name"].as_str().unwrap_or("").to_string();
+        if name.is_empty() {
+            return Ok(file);
+        }
+        let resp = client
+            .get(format!("{base}/{name}"))
+            .header("x-goog-api-key", api_key)
+            .send()
+            .await
+            .map_err(|_| "Lost the connection while Gemini prepared the file.".to_string())?;
+        let body = resp.text().await.unwrap_or_default();
+        file = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+    }
+    Err("Gemini is taking too long to prepare this file.".into())
+}
+
 // === Web ===
 
 /// Downloads a page as text (at most 1.5 MB, 9 seconds).
@@ -317,6 +399,15 @@ pub async fn search(client: &reqwest::Client, query: &str) -> Vec<crate::web::Hi
         }
     }
     vec![]
+}
+
+#[cfg(test)]
+mod upload_tests {
+    #[test]
+    fn upload_address() {
+        assert_eq!(super::upload_url("https://generativelanguage.googleapis.com/v1beta"), "https://generativelanguage.googleapis.com/upload/v1beta/files");
+        assert_eq!(super::upload_url("https://generativelanguage.googleapis.com/v1beta/"), "https://generativelanguage.googleapis.com/upload/v1beta/files");
+    }
 }
 
 #[cfg(test)]
@@ -430,7 +521,7 @@ mod tests {
         let turns = vec![Turn {
             role: Role::User,
             text: "look".into(),
-            images: vec![crate::types::Image { mime: "image/png".into(), data: "QUJD".into() }],
+            images: vec![crate::types::Image { mime: "image/png".into(), data: "QUJD".into(), ..Default::default() }],
         }];
         let evs = run(&base, turns).await;
         assert_eq!(evs, vec![

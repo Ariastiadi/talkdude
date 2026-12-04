@@ -133,7 +133,7 @@ mod tests {
             images: vec![],
             error: None,
             created: 0,
-            files: vec![FileText { name: "a.txt".into(), text: "hello".into(), truncated: false }],
+            files: vec![FileText { name: "a.txt".into(), text: "hello".into(), truncated: false, native: false }],
             sources: vec![],
             variants: vec![],
             variant: 0,

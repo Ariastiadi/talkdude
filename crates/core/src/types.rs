@@ -39,12 +39,41 @@ pub enum Role {
     Model,
 }
 
-/// A picture attached to a turn (base64, no data: prefix).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// A picture (or, for Gemini, a sound, video or PDF file) attached to a turn:
+/// base64 without the data: prefix, or a file uploaded to Gemini's Files API.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
     pub mime: String,
+    /// Empty for an uploaded file.
     pub data: String,
+    /// File name (sound, video and PDF files).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<RemoteFile>,
+}
+
+/// A big file kept by Gemini (Files API) for 48 hours.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFile {
+    pub uri: String,
+    /// The Gemini provider (API key) that uploaded it; only that key can read it.
+    pub provider: String,
+    /// When Gemini deletes it (ms since 1970).
+    pub expires: i64,
+    pub size: u64,
+}
+
+/// Tools switched on for one chat.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatTools {
+    pub web: bool,
+    pub think: bool,
+    pub thinking_level: String,
+    pub code_execution: bool,
 }
 
 /// One turn of the conversation as sent to a model.
@@ -58,13 +87,16 @@ pub struct Turn {
 }
 
 /// Text read from an attached document (PDF, Word, text, code).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FileText {
     pub name: String,
     pub text: String,
     #[serde(default)]
     pub truncated: bool,
+    /// Gemini gets the file itself (a PDF); this text is for other AIs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native: bool,
 }
 
 /// What the UI asks the backend to answer (the backend reads the chat itself).
@@ -169,6 +201,9 @@ pub struct Conversation {
     /// Pinned memories: always sent to the AI in this chat.
     #[serde(default)]
     pub memories: Vec<PinnedMemory>,
+    /// Tools of this chat (None: chats from before 2.0.6 use the current ones).
+    #[serde(default)]
+    pub tools: Option<ChatTools>,
 }
 
 /// A fact pinned to one chat.

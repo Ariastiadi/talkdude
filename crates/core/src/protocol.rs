@@ -35,7 +35,7 @@ fn data_url(img: &Image) -> String {
 }
 
 fn is_image(img: &Image) -> bool {
-    img.mime.starts_with("image/")
+    img.mime.starts_with("image/") && img.file.is_none() && !img.data.is_empty()
 }
 
 /// What Gemini can take as a file in the message: pictures, sound, video and PDF.
@@ -127,7 +127,10 @@ pub fn build_request(
                     }
                     if t.role == Role::User {
                         for img in t.images.iter().filter(|i| is_gemini_media(i)) {
-                            parts.push(json!({ "inlineData": { "mimeType": img.mime, "data": img.data } }));
+                            match &img.file {
+                                Some(f) => parts.push(json!({ "fileData": { "mimeType": img.mime, "fileUri": f.uri } })),
+                                None => parts.push(json!({ "inlineData": { "mimeType": img.mime, "data": img.data } })),
+                            }
                         }
                     }
                     if parts.is_empty() {
@@ -415,7 +418,7 @@ impl Decoder {
                                 let mime = p["inlineData"]["mimeType"].as_str().unwrap_or("image/png");
                                 if mime.starts_with("image/") {
                                     self.got_text = true;
-                                    out.push(StreamEvent::Image(crate::types::Image { mime: mime.to_string(), data: data.to_string() }));
+                                    out.push(StreamEvent::Image(crate::types::Image { mime: mime.to_string(), data: data.to_string(), ..Default::default() }));
                                 }
                                 continue;
                             }
@@ -663,7 +666,7 @@ mod tests {
             Turn {
                 role: Role::User,
                 text: "What is this?".into(),
-                images: vec![Image { mime: "image/png".into(), data: "QUJD".into() }],
+                images: vec![Image { mime: "image/png".into(), data: "QUJD".into(), ..Default::default() }],
             },
         ]
     }
@@ -800,6 +803,21 @@ mod tests {
         assert_eq!(parse_models(ProviderKind::Openai, r#"{"data":[{"id":"b:free"},{"id":"a"}]}"#, true), vec!["b:free"]);
         let g = parse_models(ProviderKind::Gemini, r#"{"models":[{"name":"models/gemini-x","supportedGenerationMethods":["generateContent"]},{"name":"models/embed","supportedGenerationMethods":["embedContent"]}]}"#, false);
         assert_eq!(g, vec!["gemini-x"]);
+    }
+
+    #[test]
+    fn gemini_gets_uploaded_files() {
+        let mut t = turns();
+        t.last_mut().unwrap().images.push(Image {
+            mime: "video/mp4".into(),
+            name: "v.mp4".into(),
+            file: Some(crate::types::RemoteFile { uri: "https://g/files/abc".into(), provider: "gemini".into(), expires: 1, size: 1 }),
+            ..Default::default()
+        });
+        let r = build_request(ProviderKind::Gemini, "https://g/v1beta", "K", "gemini-3.1-flash-lite", "", &t, None, &GenOptions::default());
+        assert!(r.body.contains("\"fileData\"") && r.body.contains("https://g/files/abc"), "{}", r.body);
+        let o = build_request(ProviderKind::Openai, "https://o/v1", "K", "m", "", &t, None, &GenOptions::default());
+        assert!(!o.body.contains("files/abc"));
     }
 
     #[test]
