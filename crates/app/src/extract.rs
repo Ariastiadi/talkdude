@@ -30,7 +30,7 @@ pub fn extract(name: &str, bytes: &[u8]) -> Result<FileText, String> {
     }
     let truncated = text.chars().count() > MAX_CHARS;
     let text = if truncated { text.chars().take(MAX_CHARS).collect() } else { text };
-    Ok(FileText { name: name.to_string(), text, truncated })
+    Ok(FileText { name: name.to_string(), text, truncated, native: false })
 }
 
 fn utf16(b: &[u8]) -> Option<String> {

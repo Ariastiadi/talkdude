@@ -65,7 +65,7 @@ fn json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
-const CONV_COLS: &str = "id, title, model, created, updated, character_id, pinned, archived, memories";
+const CONV_COLS: &str = "id, title, model, created, updated, character_id, pinned, archived, memories, tools";
 
 fn conv_row(r: &Row) -> rusqlite::Result<Conversation> {
     Ok(Conversation {
@@ -78,6 +78,7 @@ fn conv_row(r: &Row) -> rusqlite::Result<Conversation> {
         pinned: r.get::<_, i64>(6)? != 0,
         archived: r.get::<_, i64>(7)? != 0,
         memories: serde_json::from_str(&r.get::<_, String>(8)?).unwrap_or_default(),
+        tools: r.get::<_, Option<String>>(9)?.and_then(|t| serde_json::from_str(&t).ok()),
     })
 }
 
@@ -178,6 +179,14 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if version < 5 {
+            conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE conversations ADD COLUMN tools TEXT;
+                 PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
+        }
         Ok(Store { conn })
     }
 
@@ -209,6 +218,7 @@ impl Store {
             pinned: false,
             archived: false,
             memories: vec![],
+            tools: None,
         };
         self.insert_conversation(&c)?;
         Ok(c)
@@ -216,9 +226,10 @@ impl Store {
 
     pub fn insert_conversation(&self, c: &Conversation) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO conversations (id, title, model, created, updated, character_id, pinned, archived, memories)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![c.id, c.title, c.model, c.created, c.updated, c.character_id, c.pinned as i64, c.archived as i64, json(&c.memories)],
+            "INSERT INTO conversations (id, title, model, created, updated, character_id, pinned, archived, memories, tools)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![c.id, c.title, c.model, c.created, c.updated, c.character_id, c.pinned as i64, c.archived as i64, json(&c.memories),
+                    c.tools.as_ref().map(|t| json(t))],
         )?;
         Ok(())
     }
@@ -249,6 +260,11 @@ impl Store {
             "UPDATE conversations SET archived = ?2, pinned = CASE WHEN ?2 = 1 THEN 0 ELSE pinned END WHERE id = ?1",
             params![id, archived as i64],
         )?;
+        Ok(())
+    }
+
+    pub fn set_tools(&self, id: &str, tools: &talkdude_core::ChatTools) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE conversations SET tools = ?2 WHERE id = ?1", params![id, json(tools)])?;
         Ok(())
     }
 
@@ -383,6 +399,10 @@ impl Store {
         let mut c = self.create_conversation(&title, &conv.model, conv.character_id.as_deref())?;
         c.memories = conv.memories.clone();
         self.set_memories(&c.id, &c.memories)?;
+        if let Some(t) = &conv.tools {
+            self.set_tools(&c.id, t)?;
+            c.tools = Some(t.clone());
+        }
         for m in &msgs[..=i] {
             let mut m = m.clone();
             m.id = String::new();
@@ -664,7 +684,7 @@ mod tests {
         let a = s.add_message(msg(&c.id, Role::User, "one")).unwrap();
         let b = s.add_message(msg(&c.id, Role::Model, "two")).unwrap();
         let mut m3 = msg(&c.id, Role::User, "three");
-        m3.files.push(talkdude_core::FileText { name: "a.txt".into(), text: "x".into(), truncated: false });
+        m3.files.push(talkdude_core::FileText { name: "a.txt".into(), text: "x".into(), truncated: false, native: false });
         s.add_message(m3).unwrap();
         let all = s.messages(&c.id).unwrap();
         assert_eq!(all.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
@@ -791,6 +811,10 @@ mod tests {
         assert!(back.archived && !back.pinned);
         s.set_memories(&c.id, &[talkdude_core::PinnedMemory { id: "a".into(), text: "likes tea".into(), created: 1 }]).unwrap();
         assert_eq!(s.conversation(&c.id).unwrap().unwrap().memories[0].text, "likes tea");
+        assert_eq!(s.conversation(&c.id).unwrap().unwrap().tools, None);
+        let t = talkdude_core::ChatTools { web: true, think: false, thinking_level: "low".into(), code_execution: true };
+        s.set_tools(&c.id, &t).unwrap();
+        assert_eq!(s.conversation(&c.id).unwrap().unwrap().tools, Some(t));
         // Deleting the chat removes its versions.
         s.delete_conversation(&c.id).unwrap();
         assert!(s.all_branches().unwrap().iter().all(|b| b.2 != c.id));

@@ -66,13 +66,14 @@ fn parts_of(parts: &Value) -> Parts {
             Some("inlineData") => {
                 let mime = str_of(p, "mimeType");
                 if mime.starts_with("image/") {
-                    out.images.push(Image { mime, data: str_of(p, "data") });
+                    out.images.push(Image { mime, data: str_of(p, "data"), ..Default::default() });
                 }
             }
             Some("fileText") => out.files.push(FileText {
                 name: str_of(p, "name"),
                 text: str_of(p, "text"),
                 truncated: p["truncated"].as_bool().unwrap_or(false),
+                native: false,
             }),
             Some("searchGrounding") => {
                 for src in p["sources"].as_array().unwrap_or(&empty) {
@@ -214,17 +215,23 @@ fn memories_of(c: &Value) -> Vec<PinnedMemory> {
 }
 
 pub fn import(s: &Store, data: &Value) -> rusqlite::Result<Imported> {
-    import_with(s, data, false)
+    import_with(s, data, false, false)
+}
+
+/// For data moved by talkdude 2.0.5: only the Tools of each chat (nothing else
+/// is touched, so pins or archive changed since stay as they are).
+pub fn import_tools(s: &Store, data: &Value) -> rusqlite::Result<Imported> {
+    import_with(s, data, true, true)
 }
 
 /// For data moved before talkdude 2.0.5: adds only what that move left out
 /// (pinned memories, archived chats, answer versions, versions after edited
 /// messages, custom instructions) to chats that are still here.
 pub fn import_extras(s: &Store, data: &Value) -> rusqlite::Result<Imported> {
-    import_with(s, data, true)
+    import_with(s, data, true, false)
 }
 
-fn import_with(s: &Store, data: &Value, extras_only: bool) -> rusqlite::Result<Imported> {
+fn import_with(s: &Store, data: &Value, extras_only: bool, tools_only: bool) -> rusqlite::Result<Imported> {
     let empty = vec![];
     let settings = data["settings"].as_array().unwrap_or(&empty);
     let mut sum = ImportSummary::default();
@@ -292,7 +299,7 @@ fn import_with(s: &Store, data: &Value, extras_only: bool) -> rusqlite::Result<I
         st.learning = b;
     }
     // Custom instructions: each one stays, switched on when it was in use.
-    if st.instructions.is_empty() {
+    if st.instructions.is_empty() && !tools_only {
         st.instructions = data["customInstructions"]
             .as_array()
             .map(|a| {
@@ -384,8 +391,19 @@ fn import_with(s: &Store, data: &Value, extras_only: bool) -> rusqlite::Result<I
             let created = c["createdAt"].as_i64().unwrap_or(0);
             if let Some(have) = s.conversation(&id)? {
                 // Already moved: add what an earlier move left out, keep everything else.
-                if c["archived"].as_bool() == Some(true) && !have.archived {
+                if c["archived"].as_bool() == Some(true) && !have.archived && !tools_only {
                     s.set_archived(&id, true)?;
+                }
+                if have.tools.is_none() && ["searchEnabled", "thinkingEnabled", "codeExecutionEnabled"].iter().any(|k| c[*k].as_bool() == Some(true)) {
+                    s.set_tools(&id, &talkdude_core::ChatTools {
+                        web: c["searchEnabled"].as_bool().unwrap_or(false),
+                        think: c["thinkingEnabled"].as_bool().unwrap_or(false),
+                        thinking_level: c["thinkingLevel"].as_str().filter(|l| ["low", "medium", "high"].contains(l)).unwrap_or("high").to_string(),
+                        code_execution: c["codeExecutionEnabled"].as_bool().unwrap_or(false),
+                    })?;
+                }
+                if tools_only {
+                    continue;
                 }
                 if have.memories.is_empty() {
                     let mem = memories_of(c);
@@ -424,6 +442,14 @@ fn import_with(s: &Store, data: &Value, extras_only: bool) -> rusqlite::Result<I
                 pinned: c["pinned"].as_i64().unwrap_or(0) > 0 && c["archived"].as_bool() != Some(true),
                 archived: c["archived"].as_bool() == Some(true),
                 memories: memories_of(c),
+                // The Tools this chat had in talkdude 1.
+                tools: Some(talkdude_core::ChatTools {
+                    web: c["searchEnabled"].as_bool().unwrap_or(false) || c["urlContextEnabled"].as_bool().unwrap_or(false),
+                    think: c["thinkingEnabled"].as_bool().unwrap_or(false),
+                    thinking_level: c["thinkingLevel"].as_str().filter(|l| ["low", "medium", "high"].contains(l)).unwrap_or("high").to_string(),
+                    code_execution: c["codeExecutionEnabled"].as_bool().unwrap_or(false),
+                })
+                .filter(|_| ["searchEnabled", "thinkingEnabled", "codeExecutionEnabled", "thinkingLevel"].iter().any(|k| !c[*k].is_null())),
             };
             s.insert_conversation(&conv)?;
             sum.conversations += 1;
@@ -504,7 +530,8 @@ mod tests {
             "settings": [],
             "customInstructions": [{"id": "i1", "name": "Short", "content": "Be brief.", "isDefault": false}],
             "conversations": [{"id": "c1", "title": "T", "model": "gemini-3.1-flash-lite", "createdAt": 1, "updatedAt": 9,
-                "archived": true, "pinned": 3, "memories": [{"id": "pm", "text": "Likes tea", "createdAt": 2}]}],
+                "archived": true, "pinned": 3, "memories": [{"id": "pm", "text": "Likes tea", "createdAt": 2}],
+                "searchEnabled": true, "thinkingLevel": "low", "codeExecutionEnabled": true}],
             "messages": [
                 {"id": "u1", "conversationId": "c1", "role": "user", "createdAt": 2, "parts": [{"type": "text", "text": "q"}]},
                 {"id": "a1", "conversationId": "c1", "role": "model", "createdAt": 3, "swipeIndex": 1,
@@ -524,6 +551,8 @@ mod tests {
         let c = s.conversation("c1").unwrap().unwrap();
         assert!(c.archived && !c.pinned);
         assert_eq!(c.memories[0].text, "Likes tea");
+        let t = c.tools.clone().unwrap();
+        assert!(t.web && !t.think && t.code_execution && t.thinking_level == "low");
         let ms = s.messages("c1").unwrap();
         assert_eq!((ms[1].variants.len(), ms[1].variant), (2, 1));
         assert_eq!((ms[2].branch.as_str(), ms[2].branch_index, ms[2].branch_count), ("g", 1, 2));
@@ -540,6 +569,9 @@ mod tests {
         for c in plain["conversations"].as_array_mut().unwrap() {
             c["archived"] = serde_json::json!(false);
             c["memories"] = serde_json::json!([]);
+            for k in ["searchEnabled", "thinkingLevel", "codeExecutionEnabled"] {
+                c.as_object_mut().unwrap().remove(k);
+            }
         }
         for m in plain["messages"].as_array_mut().unwrap() {
             m.as_object_mut().unwrap().remove("swipes");
@@ -548,6 +580,12 @@ mod tests {
         import(&s, &plain).unwrap();
         let mut extra = data.clone();
         extra["conversations"].as_array_mut().unwrap().push(serde_json::json!({"id": "gone", "title": "Removed", "model": "x", "createdAt": 1, "updatedAt": 1}));
+        // Moved by 2.0.5 (extras done): only the Tools are added, a removed pin stays removed.
+        let s5 = Store::open_in_memory().unwrap();
+        import(&s5, &plain).unwrap();
+        import_tools(&s5, &data).unwrap();
+        let c5 = s5.conversation("c1").unwrap().unwrap();
+        assert!(c5.tools.as_ref().map(|t| t.web).unwrap_or(false) && c5.memories.is_empty() && !c5.archived);
         let r = import_extras(&s, &extra).unwrap();
         assert_eq!(r.summary, ImportSummary::default());
         assert!(s.conversation("gone").unwrap().is_none());

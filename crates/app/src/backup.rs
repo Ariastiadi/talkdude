@@ -141,6 +141,7 @@ pub fn restore(s: &Store, b: Backup) -> rusqlite::Result<RestoreSummary> {
         st.selected_model = keep.selected_model;
         st.imported_v1 = keep.imported_v1;
         st.imported_v1_extras = keep.imported_v1_extras;
+        st.imported_v1_tools = keep.imported_v1_tools;
         if st.system_prompt.trim().is_empty() {
             st.system_prompt = keep.system_prompt;
         }

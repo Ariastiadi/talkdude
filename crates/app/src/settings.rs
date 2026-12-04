@@ -85,6 +85,8 @@ pub struct Settings {
     pub imported_v1: bool,
     /// What moves before 2.0.5 left out (pinned memories, archive, versions) has been added.
     pub imported_v1_extras: bool,
+    /// Each chat's Tools from talkdude 1 have been added (2.0.6).
+    pub imported_v1_tools: bool,
     /// Speech model: "tiny" | "base".
     pub stt_model: String,
     /// Speech language: "auto" (Indonesian or English) | "id" | "en" | "any".
@@ -116,6 +118,7 @@ impl Default for Settings {
             speech_rate: 1.0,
             imported_v1: false,
             imported_v1_extras: false,
+            imported_v1_tools: false,
             stt_model: "tiny".into(),
             stt_language: "auto".into(),
             thinking_level: "high".into(),

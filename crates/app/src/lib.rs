@@ -42,7 +42,20 @@ pub struct App<H: Host> {
     pub client: reqwest::Client,
     /// Answers being written, by conversation id. Sending `true` stops one.
     running: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
+    /// Big files on their way to Gemini, by upload id.
+    uploads: Mutex<HashMap<String, Upload>>,
 }
+
+struct Upload {
+    url: String,
+    provider: String,
+    name: String,
+    mime: String,
+    size: u64,
+}
+
+/// Biggest file Gemini keeps (Files API).
+pub const MAX_GEMINI_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -67,7 +80,7 @@ pub struct DeviceModelInfo {
 
 impl<H: Host> App<H> {
     pub fn new(store: Store, host: H) -> Self {
-        App { store: Mutex::new(store), host, client: net::client(), running: Mutex::new(HashMap::new()) }
+        App { store: Mutex::new(store), host, client: net::client(), running: Mutex::new(HashMap::new()), uploads: Mutex::new(HashMap::new()) }
     }
 
     pub fn with_store<T>(&self, f: impl FnOnce(&Store) -> rusqlite::Result<T>) -> Result<T, String> {
@@ -434,6 +447,74 @@ impl<H: Host> App<H> {
         self.host.extract(name, bytes).await
     }
 
+    /// Starts sending a big file to a Gemini provider (kept there 48 hours). Returns an upload id.
+    pub async fn gemini_upload_start(&self, provider_id: &str, name: &str, mime: &str, size: u64) -> Result<String, String> {
+        if size == 0 || size > MAX_GEMINI_FILE {
+            return Err(format!("{name}: Gemini takes files up to 2 GB."));
+        }
+        let p = self.with_store(|s| s.provider(provider_id))?.ok_or("Provider not found.")?;
+        if p.kind != talkdude_core::ProviderKind::Gemini {
+            return Err("Big files can be sent to Gemini models only.".into());
+        }
+        let key = self.host.secret(&p.id).unwrap_or_default();
+        if key.is_empty() {
+            return Err(format!("{}: add an API key in Settings first.", p.name));
+        }
+        let url = net::upload_start(&self.client, &p.base_url, &key, name, mime, size).await?;
+        let id = new_id();
+        let up = Upload { url, provider: p.id.clone(), name: name.chars().take(200).collect(), mime: mime.to_string(), size };
+        self.uploads.lock().map_err(err)?.insert(id.clone(), up);
+        Ok(id)
+    }
+
+    /// Sends one piece (base64). The last piece returns the file, ready to attach.
+    pub async fn gemini_upload_chunk(&self, upload_id: &str, offset: u64, data_b64: &str, last: bool) -> Result<Option<talkdude_core::Image>, String> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data_b64.as_bytes())
+            .map_err(|_| "The file couldn't be read.".to_string())?;
+        let (url, provider, name, mime, size) = {
+            let ups = self.uploads.lock().map_err(err)?;
+            let u = ups.get(upload_id).ok_or("This upload was stopped. Attach the file again.")?;
+            (u.url.clone(), u.provider.clone(), u.name.clone(), u.mime.clone(), u.size)
+        };
+        let result = net::upload_chunk(&self.client, &url, offset, bytes, last).await;
+        let file = match result {
+            Ok(Some(f)) => f,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                if let Ok(mut ups) = self.uploads.lock() {
+                    ups.remove(upload_id);
+                }
+                return Err(e);
+            }
+        };
+        if let Ok(mut ups) = self.uploads.lock() {
+            ups.remove(upload_id);
+        }
+        let p = self.with_store(|s| s.provider(&provider))?.ok_or("Provider not found.")?;
+        let key = self.host.secret(&p.id).unwrap_or_default();
+        let file = net::wait_for_file(&self.client, &p.base_url, &key, file).await?;
+        let uri = file["uri"].as_str().unwrap_or("").to_string();
+        if uri.is_empty() {
+            return Err("Gemini didn't keep the file. Try again.".into());
+        }
+        Ok(Some(talkdude_core::Image {
+            mime: file["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or(&mime).to_string(),
+            data: String::new(),
+            name,
+            // Gemini keeps files 48 hours; count a little less to be safe.
+            file: Some(talkdude_core::RemoteFile { uri, provider, expires: now_ms() + 47 * 3600 * 1000, size }),
+        }))
+    }
+
+    /// Stops an upload that is no longer wanted.
+    pub fn gemini_upload_cancel(&self, upload_id: &str) {
+        if let Ok(mut ups) = self.uploads.lock() {
+            ups.remove(upload_id);
+        }
+    }
+
     // === Memory ===
 
     pub fn notes(&self) -> Result<Vec<Note>, String> {
@@ -616,6 +697,7 @@ impl<H: Host> App<H> {
             let mut st = load_settings(s);
             st.imported_v1 = true;
             st.imported_v1_extras = true;
+            st.imported_v1_tools = true;
             settings::save_settings(s, &st)
         })?;
         Ok(imported.summary)
@@ -623,11 +705,25 @@ impl<H: Host> App<H> {
 
     /// Adds what a move before 2.0.5 left out, to chats that are still here.
     pub fn import_v1_extras(&self, data: serde_json::Value) -> Result<(), String> {
-        self.with_store_mut(|s| s.transaction(|s| migrate::import_extras(s, &data)))?;
+        if !self.settings()?.imported_v1_extras {
+            self.with_store_mut(|s| s.transaction(|s| migrate::import_extras(s, &data)))?;
+        } else {
+            self.with_store_mut(|s| s.transaction(|s| migrate::import_tools(s, &data)))?;
+        }
         self.with_store(|s| {
             let mut st = load_settings(s);
             st.imported_v1_extras = true;
+            st.imported_v1_tools = true;
             settings::save_settings(s, &st)
         })
+    }
+
+    /// Keeps the Tools switched on in this chat.
+    pub fn conversation_tools(&self, id: &str, tools: talkdude_core::ChatTools) -> Result<(), String> {
+        let mut t = tools;
+        if !["low", "medium", "high"].contains(&t.thinking_level.as_str()) {
+            t.thinking_level = "high".into();
+        }
+        self.with_store(|s| s.set_tools(id, &t))
     }
 }

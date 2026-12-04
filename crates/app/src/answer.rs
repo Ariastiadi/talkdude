@@ -33,6 +33,8 @@ struct Context {
     settings: Settings,
     /// Facts pinned to this chat.
     pinned: Vec<String>,
+    /// Tools of this chat.
+    tools: Option<talkdude_core::ChatTools>,
 }
 
 fn load_context(s: &Store, conversation_id: &str, replace: Option<&str>) -> rusqlite::Result<Option<Context>> {
@@ -56,6 +58,7 @@ fn load_context(s: &Store, conversation_id: &str, replace: Option<&str>) -> rusq
         notes: s.notes()?,
         settings,
         pinned: conv.memories.iter().map(|m| m.text.clone()).collect(),
+        tools: conv.tools.clone(),
     }))
 }
 
@@ -425,7 +428,9 @@ impl<H: Host> App<H> {
             parts.push(web::WEB_RULES.into());
         }
         let system = parts.join("\n\n");
-        let turns = prompt::turns_from(&ctx.messages, prompt::file_budget(device_model.is_some(), self.host.is_phone()));
+        let gemini_id = provider.as_ref().filter(|p| p.kind == ProviderKind::Gemini).map(|p| p.id.as_str());
+        let messages = files_for(&ctx.messages, gemini_id, now_ms());
+        let turns = prompt::turns_from(&messages, prompt::file_budget(device_model.is_some(), self.host.is_phone()));
         if turns.is_empty() {
             unregister();
             return fail("There is nothing to answer yet.".into());
@@ -434,8 +439,8 @@ impl<H: Host> App<H> {
         // 4. The model (another one takes over when it hits its limit).
         let gen = GenOptions {
             think: options.think,
-            thinking_level: ctx.settings.thinking_level.clone(),
-            code_execution: ctx.settings.code_execution,
+            thinking_level: ctx.tools.as_ref().map(|t| t.thinking_level.clone()).unwrap_or_else(|| ctx.settings.thinking_level.clone()),
+            code_execution: ctx.tools.as_ref().map(|t| t.code_execution).unwrap_or(ctx.settings.code_execution),
             web_search: gemini_search,
             safety_off: ctx.settings.safety_off,
         };
@@ -445,7 +450,7 @@ impl<H: Host> App<H> {
         match (device_model, &provider) {
             (Some(m), _) => {
                 send(StreamEvent::Status(format!("Starting {}…", m.name)));
-                let job = DeviceJob { model: m, system: system.clone(), messages: ctx.messages.clone(), turns: turns.clone(), think: options.think };
+                let job = DeviceJob { model: m, system: system.clone(), messages: messages.clone(), turns: turns.clone(), think: options.think };
                 let emit: Emit = Box::new(collector(collected.clone(), sink.clone(), None));
                 self.host.run_device(job, cancel.clone(), emit).await;
             }
@@ -572,6 +577,48 @@ impl<H: Host> App<H> {
     }
 }
 
+/// Files as the answering AI can take them. Gemini gets sound, video and PDF
+/// files themselves (not the PDF's text again); a file Gemini no longer keeps,
+/// or one another AI can't open, becomes a short note in the message instead.
+pub fn files_for(messages: &[Message], gemini_provider: Option<&str>, now: i64) -> Vec<Message> {
+    messages
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            let mut notes: Vec<String> = Vec::new();
+            let label = |i: &Image| if i.name.is_empty() { i.mime.clone() } else { i.name.clone() };
+            m.images.retain(|i| {
+                let picture = i.mime.starts_with("image/") && i.file.is_none();
+                if picture {
+                    return true;
+                }
+                match (gemini_provider, &i.file) {
+                    (Some(_), None) => true,
+                    (Some(g), Some(f)) if f.provider == g && f.expires > now + 60_000 => true,
+                    (Some(_), Some(_)) => {
+                        notes.push(format!("[{} was shared here, but Gemini no longer keeps it (uploaded files last 48 hours) or it was sent with another key. Ask for it again if it matters.]", label(i)));
+                        false
+                    }
+                    (None, _) => {
+                        // A PDF has its text below; sound and video can't be read by this AI.
+                        if !m.files.iter().any(|f| f.native && f.name == i.name) {
+                            notes.push(format!("[The user shared {}, which only Gemini models can open.]", label(i)));
+                        }
+                        false
+                    }
+                }
+            });
+            // Gemini reads the PDF itself: its text would only repeat it.
+            let kept: Vec<String> = m.images.iter().filter(|i| i.mime == "application/pdf").map(|i| i.name.clone()).collect();
+            m.files.retain(|f| !(f.native && kept.contains(&f.name)));
+            if !notes.is_empty() {
+                m.text = if m.text.trim().is_empty() { notes.join("\n") } else { format!("{}\n\n{}", m.text, notes.join("\n")) };
+            }
+            m
+        })
+        .collect()
+}
+
 /// The app's own web search: opens the best pages and lists the rest.
 async fn search_web(
     client: &reqwest::Client,
@@ -618,4 +665,61 @@ async fn search_web(
         web_blocks.push(block);
     }
     web_blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use talkdude_core::{FileText, RemoteFile};
+
+    fn msg(images: Vec<Image>, files: Vec<FileText>) -> Message {
+        Message {
+            id: "m".into(),
+            conversation_id: "c".into(),
+            role: Role::User,
+            text: "look".into(),
+            thinking: String::new(),
+            images,
+            error: None,
+            created: 1,
+            files,
+            sources: vec![],
+            variants: vec![],
+            variant: 0,
+            branch: String::new(),
+            branch_index: 0,
+            branch_count: 0,
+        }
+    }
+
+    #[test]
+    fn files_go_where_they_can_be_read() {
+        let pic = Image { mime: "image/jpeg".into(), data: "AA".into(), ..Default::default() };
+        let pdf = Image { mime: "application/pdf".into(), data: "BB".into(), name: "a.pdf".into(), file: None };
+        let pdf_text = FileText { name: "a.pdf".into(), text: "report".into(), truncated: false, native: true };
+        let video = Image {
+            mime: "video/mp4".into(),
+            data: String::new(),
+            name: "v.mp4".into(),
+            file: Some(RemoteFile { uri: "https://g/files/1".into(), provider: "gemini".into(), expires: 10_000_000, size: 9 }),
+        };
+        let m = msg(vec![pic.clone(), pdf.clone(), video.clone()], vec![pdf_text.clone()]);
+
+        // Gemini: everything as files, the PDF text not repeated.
+        let g = files_for(&[m.clone()], Some("gemini"), 1_000);
+        assert_eq!(g[0].images.len(), 3);
+        assert!(g[0].files.is_empty());
+        assert_eq!(g[0].text, "look");
+
+        // Expired or another key: a note instead.
+        let late = files_for(&[m.clone()], Some("gemini"), 20_000_000);
+        assert_eq!(late[0].images.len(), 2);
+        assert!(late[0].text.contains("v.mp4") && late[0].text.contains("48 hours"));
+
+        // Another AI: the picture, the PDF's text, and a note about the video.
+        let o = files_for(&[m], None, 1_000);
+        assert_eq!(o[0].images, vec![pic]);
+        assert_eq!(o[0].files, vec![pdf_text]);
+        assert!(o[0].text.contains("only Gemini") && o[0].text.contains("v.mp4") && !o[0].text.contains("a.pdf"));
+    }
 }
