@@ -1,0 +1,1 @@
+Each chat keeps its own Tools (web search, thinking, code execution). Gemini takes big sound, video and PDF files again (up to 2 GB, kept 48 hours), and PDFs go to Gemini as files, so scanned PDFs can be read too.
