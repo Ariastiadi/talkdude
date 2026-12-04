@@ -175,6 +175,31 @@ try {
   check("memory saved", true);
   await page.waitForSelector(".send-btn:not(.stop)");
 
+  // Edit an earlier question: the chat as it was stays as a version (‹ 1/2 ›).
+  await page.click(".msg.user >> nth=-2 >> .edit-btn");
+  await page.fill(".edit-box textarea", "hello again");
+  await page.click(".edit-box >> text=Send");
+  await page.waitForSelector(".msg.user >> nth=-1 >> text=hello again", { timeout: 30000 });
+  await page.waitForSelector(".send-btn:not(.stop)");
+  check("edit keeps the earlier chat as a version", (await page.textContent(".msg.user >> nth=-1 >> .variant-count")) === "2/2");
+  await page.click('.msg.user >> nth=-1 >> [aria-label="Previous chat version"]');
+  await page.waitForSelector(".msg.user >> text=save to memory", { timeout: 30000 });
+  await page.click('.msg.user >> nth=-2 >> [aria-label="Next chat version"]');
+  await page.waitForSelector(".msg.user >> nth=-1 >> text=hello again", { timeout: 30000 });
+  check("versions switch back and forth", true);
+
+  // Pin an answer to this chat, then archive the chat and bring it back.
+  await page.click('.msg.model:not(.live) >> nth=-1 >> [aria-label="Pin to memory"]');
+  await page.waitForSelector(".toast >> text=Pinned to this chat's memory", { timeout: 30000 });
+  check("pinned to this chat", (await page.textContent(".pin-count")) === "1");
+  await page.hover(".conv.active");
+  await page.click('.conv.active [aria-label="Archive"]');
+  await page.waitForSelector(".archived-toggle", { timeout: 30000 });
+  await page.click(".archived-toggle");
+  await page.click('.conv [aria-label="Unarchive"]');
+  await page.waitForSelector(".archived-toggle", { state: "detached", timeout: 30000 });
+  check("archive and bring back", true);
+
   // Export and backup go to Downloads; the backup has no keys.
   const [dl] = await Promise.all([page.waitForEvent("download"), page.click(".export-btn")]);
   check("chat exported as Markdown", dl.suggestedFilename().endsWith(".md"), dl.suggestedFilename());
@@ -184,6 +209,8 @@ try {
   const backup = fs.readFileSync(await bk.path(), "utf8");
   check("backup saved", bk.suggestedFilename().startsWith("talkdude-backup-") && backup.includes("kopi susu"));
   check("backup has no keys", !backup.includes("sk-test-key"));
+  const bj = JSON.parse(backup);
+  check("backup keeps chat versions and pins", bj.branches.length >= 1 && bj.conversations.some((c) => c.memories.length === 1));
 
   // Provider test (model list) through the backend.
   await page.click(".tab >> text=Providers");

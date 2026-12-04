@@ -39,7 +39,9 @@ const mock = () => {
       { key: "tiny", name: "Whisper tiny", url: "https://hf.example/t.gguf", file: "whisper-tiny-q80.gguf", size: 300, note: "Small", downloaded: false },
       { key: "base", name: "Whisper base", url: "https://hf.example/b.safetensors", file: "whisper-base.safetensors", size: 900, note: "Better", downloaded: false },
     ] };
+  db.branches = {};
   window.__db = db;
+  const withCounts = (list) => list.map((m) => m.branch ? { ...m, branchCount: Math.max((db.branches[m.branch] || []).length, (m.branchIndex || 0) + 1) } : m);
   let n = 0;
   const id = () => `id${++n}`;
   class Channel { constructor() { this.onmessage = () => {}; } }
@@ -75,7 +77,7 @@ const mock = () => {
         const q = a.query.toLowerCase();
         return list.filter((c) => c.title.toLowerCase().includes(q) || db.msgs.some((m) => m.conversationId === c.id && m.text.toLowerCase().includes(q)));
       }
-      case "td_messages": return db.msgs.filter((m) => m.conversationId === a.conversationId);
+      case "td_messages": return withCounts(db.msgs.filter((m) => m.conversationId === a.conversationId));
       case "td_conversation_create": {
         const ch = a.characterId ? allChars().find((c) => c.id === a.characterId) : null;
         const c = { id: id(), title: ch ? ch.name : a.title, model: a.model, created: Date.now(), updated: Date.now(), characterId: ch ? ch.id : null, pinned: false };
@@ -89,7 +91,50 @@ const mock = () => {
       case "td_conversation_delete": db.convs = db.convs.filter((c) => c.id !== a.id); db.msgs = db.msgs.filter((m) => m.conversationId !== a.id); return null;
       case "td_conversations_delete_all": db.convs = []; db.msgs = []; return null;
       case "td_message_add": { const m = { files: [], sources: [], ...a.message, id: a.message.id || id(), created: Date.now() }; db.msgs.push(m); return m; }
-      case "td_message_edit": { const i = db.msgs.findIndex((m) => m.id === a.messageId); db.msgs[i].text = a.text; db.msgs.splice(i + 1); return null; }
+      case "td_message_edit": {
+        const i = db.msgs.findIndex((m) => m.id === a.messageId);
+        const first = db.msgs[i];
+        const branch = first.branch || id();
+        const list = (db.branches[branch] ||= []);
+        const tail = db.msgs.filter((m, k) => k >= i && m.conversationId === first.conversationId).map((m) => ({ ...m }));
+        tail[0].branch = branch;
+        list[first.branchIndex || 0] = tail;
+        db.msgs = db.msgs.filter((m) => !tail.some((t) => t.id === m.id));
+        const m = { ...first, id: id(), text: a.text, created: Date.now(), branch, branchIndex: list.length, branchCount: list.length + 1 };
+        db.msgs.push(m);
+        return m;
+      }
+      case "td_message_branch": {
+        const i = db.msgs.findIndex((m) => m.id === a.messageId);
+        const first = db.msgs[i];
+        const list = db.branches[first.branch];
+        const tail = db.msgs.filter((m, k) => k >= i && m.conversationId === a.conversationId).map((m) => ({ ...m }));
+        list[first.branchIndex] = tail;
+        db.msgs = db.msgs.filter((m) => !tail.some((t) => t.id === m.id));
+        const target = list[a.index].map((m) => ({ ...m }));
+        target[0].branchIndex = a.index;
+        db.msgs.push(...target);
+        return withCounts(db.msgs.filter((m) => m.conversationId === a.conversationId));
+      }
+      case "td_conversation_branch": {
+        const src = db.convs.find((c) => c.id === a.conversationId);
+        const c = { ...src, id: id(), title: `Branch: ${src.title}`, pinned: false, archived: false, created: Date.now(), updated: Date.now() };
+        db.convs.push(c);
+        const msgs = db.msgs.filter((m) => m.conversationId === src.id);
+        const upto = msgs.findIndex((m) => m.id === a.messageId);
+        for (const m of msgs.slice(0, upto + 1)) db.msgs.push({ ...m, id: id(), conversationId: c.id, branch: "", branchIndex: 0, branchCount: 0 });
+        return c;
+      }
+      case "td_conversation_title": {
+        const first = db.msgs.find((m) => m.conversationId === a.conversationId && m.role === "user");
+        if (a.model.startsWith("device::") || !first || !first.text.includes("name this chat")) throw "No title.";
+        db.convs.find((c) => c.id === a.conversationId).title = "Named by AI";
+        return "Named by AI";
+      }
+      case "td_conversations_archive": for (const cid of a.ids) { const c = db.convs.find((x) => x.id === cid); c.archived = a.archived; if (a.archived) c.pinned = false; } return null;
+      case "td_chat_memory_add": { const c = db.convs.find((x) => x.id === a.conversationId); c.memories = [...(c.memories || []), { id: id(), text: a.text, created: 1 }]; return c.memories; }
+      case "td_chat_memory_remove": { const c = db.convs.find((x) => x.id === a.conversationId); c.memories = (c.memories || []).filter((m) => m.id !== a.id); return c.memories; }
+      case "td_import_v1_extras": db.extras = a.data; db.settings.importedV1Extras = true; return null;
       case "td_messages_truncate": { const i = db.msgs.findIndex((m) => m.id === a.messageId); if (i >= 0) db.msgs.splice(i); return null; }
       case "td_chat_stop": db.stops++; if (running[a.conversationId]) running[a.conversationId].stop = true; return null;
       case "td_extract": {
@@ -361,8 +406,20 @@ async function run(viewport) {
   await page.waitForSelector(".msg.model:not(.live) >> text=Edited answer.");
   check("answer edited", await page.evaluate(() => __db.msgs.some((m) => m.text === "Edited answer.")));
   await page.click('.msg.model:not(.live) >> nth=-1 >> [aria-label="Pin to memory"]');
-  await page.waitForSelector(".toast >> text=Pinned to memory");
-  check("answer pinned to memory", await page.evaluate(() => __db.notes.some((n) => n.text === "Edited answer.")));
+  await page.waitForSelector(".toast >> text=Pinned to this chat's memory");
+  check("answer pinned to this chat", await page.evaluate(() => __db.convs.some((c) => (c.memories || []).some((m) => m.text === "Edited answer."))));
+  await page.click(".pins-btn");
+  await page.waitForSelector(".pins-panel >> text=Edited answer.");
+  check("pinned memories listed with a count", (await page.textContent(".pin-count")) === "1");
+  await page.fill(".pins-add input", "The user is in Jakarta");
+  await page.press(".pins-add input", "Enter");
+  await page.waitForSelector(".pins-panel >> text=The user is in Jakarta");
+  await page.click('.pins-panel .pin-row >> nth=0 >> [aria-label="Unpin"]');
+  await page.waitForFunction(() => document.querySelectorAll(".pins-panel .pin-row").length === 1);
+  check("pin added and removed in the panel", await page.evaluate(() => __db.convs.some((c) => (c.memories || []).length === 1 && c.memories[0].text === "The user is in Jakarta")));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".pins-panel", { state: "detached" });
+  check("escape closes the pinned memories", true);
 
   // Your instructions: added in Settings, switched in Tools, sent with the settings.
   await page.click(".side-settings");
@@ -398,7 +455,7 @@ async function run(viewport) {
   // New chat, then delete the old one.
   await page.click(".btn-new");
   await page.waitForSelector(".welcome");
-  await page.click(".conv >> nth=0");
+  await page.click(".conv >> nth=0 >> .conv-name");
   await page.waitForSelector(".msg.user");
   await page.click('.conv.active [aria-label="Delete chat"]');
   await page.click(".danger-chip");
@@ -491,13 +548,55 @@ async function run(viewport) {
   check("file and picture saved with message", sent.files[0].text === "Quarterly premium grew 12%." && sent.images[0].mime === "image/jpeg", JSON.stringify(sent.files));
   check("attach row cleared", (await page.$$(".attach-row")).length === 0);
 
-  // Edit the last message: answer is written again.
-  await page.click(".msg.user .edit-btn");
+  // Edit the last message: answer is written again; the chat as it was stays as version 1.
+  const beforeEdit = await page.textContent(".msg.user >> nth=-1 >> .bubble");
+  await page.click(".msg.user >> nth=-1 >> .edit-btn");
   await page.fill(".edit-box textarea", "What does it say, briefly?");
   await page.click(".edit-box >> text=Send");
   await page.waitForSelector(".msg.user >> text=briefly");
   await page.waitForSelector(".send-btn:not(.stop)");
   check("edit resends", (await page.$$(".msg.model:not(.live)")).length === 1);
+  check("edited message shows versions", (await page.textContent(".msg.user >> nth=-1 >> .variant-count")) === "2/2");
+  await page.click('.msg.user >> nth=-1 >> [aria-label="Previous chat version"]');
+  await page.waitForSelector(`.msg.user >> nth=-1 >> .bubble >> text=${JSON.stringify(beforeEdit.trim())}`);
+  check("earlier version of the chat comes back", (await page.textContent(".msg.user >> nth=-1 >> .variant-count")) === "1/2");
+  await page.click('.msg.user >> nth=-1 >> [aria-label="Next chat version"]');
+  await page.waitForSelector(".msg.user >> nth=-1 >> .bubble >> text=briefly");
+  check("and the edited one again", true);
+
+  // Continue from an answer in a new chat.
+  const convsBefore = await page.evaluate(() => __db.convs.length);
+  await page.click('.msg.model:not(.live) >> nth=-1 >> [aria-label="Continue in a new chat"]');
+  await page.waitForSelector(".conv.active >> text=Branch:");
+  check("continued in a new chat", (await page.evaluate(() => __db.convs.length)) === convsBefore + 1 && (await page.$$(".msg.user")).length >= 1);
+
+  // Archive a chat: it leaves the list, shows under Archived, and comes back.
+  await page.hover(".conv.active");
+  await page.click('.conv.active [aria-label="Archive"]');
+  await page.waitForSelector(".archived-toggle >> text=Archived (1)");
+  check("archived chat moves to Archived", !(await page.isVisible(".conv-list > .conv >> text=Branch:")));
+  await page.click(".archived-toggle");
+  await page.waitForSelector('.conv [aria-label="Unarchive"]');
+  await page.click('.conv [aria-label="Unarchive"]');
+  await page.waitForSelector(".archived-toggle", { state: "detached" });
+  check("archived chat brought back", await page.evaluate(() => __db.convs.every((c) => !c.archived)));
+
+  // A cloud AI names a new chat after its first answer (on-device models keep the first words).
+  await page.click(".btn-new");
+  await page.fill(".composer textarea", "Hi, please name this chat");
+  await page.press(".composer textarea", "Enter");
+  await page.waitForSelector(".send-btn:not(.stop)");
+  await page.waitForTimeout(300);
+  check("on-device chat keeps its first words", !(await page.evaluate(() => __db.calls.includes("td_conversation_title"))) || (await page.isVisible(".conv.active >> text=Hi, please name")));
+  const cloud = await page.evaluate(() => [...document.querySelectorAll(".model-picker option")].map((o) => o.value).find((v) => v.includes("llama-3.3")));
+  const deviceModel = await page.evaluate(() => __db.settings.selectedModel);
+  await page.selectOption(".model-picker", cloud);
+  await page.click(".btn-new");
+  await page.fill(".composer textarea", "Hello, name this chat please");
+  await page.press(".composer textarea", "Enter");
+  await page.waitForSelector(".conv.active >> text=Named by AI");
+  check("new chat named by the AI", true);
+  await page.selectOption(".model-picker", deviceModel);
 
 
   // Voice: download a speech model, dictate, then a short voice chat.
