@@ -9,7 +9,7 @@ use wasm_bindgen::prelude::*;
 
 use talkdude_core::characters::{Character, Persona};
 use talkdude_core::memory::Note;
-use talkdude_core::{AnswerOptions, Conversation, FileText, Message, PinnedMemory, Provider, StreamEvent};
+use talkdude_core::{AnswerOptions, ChatTools, Conversation, FileText, Image, Message, PinnedMemory, Provider, StreamEvent};
 
 #[cfg(not(feature = "web"))]
 #[wasm_bindgen]
@@ -113,6 +113,7 @@ pub struct Settings {
     pub speech_rate: f32,
     pub imported_v1: bool,
     pub imported_v1_extras: bool,
+    pub imported_v1_tools: bool,
     pub stt_model: String,
     pub stt_language: String,
     #[serde(default = "high")]
@@ -137,6 +138,7 @@ impl Default for Settings {
             speech_rate: 1.0,
             imported_v1: false,
             imported_v1_extras: false,
+            imported_v1_tools: false,
             stt_model: "tiny".into(),
             stt_language: "auto".into(),
             thinking_level: "high".into(),
@@ -315,6 +317,18 @@ pub async fn conversation_title(conversation_id: &str, model: &str) -> Result<St
 }
 pub async fn conversations_archive(ids: &[String], archived: bool) -> Result<(), String> {
     call0("td_conversations_archive", args! { "ids": ids, "archived": archived }).await
+}
+pub async fn conversation_tools(id: &str, tools: &ChatTools) -> Result<(), String> {
+    call0("td_conversation_tools", args! { "id": id, "tools": tools }).await
+}
+pub async fn gemini_upload_start(provider_id: &str, name: &str, mime: &str, size: u64) -> Result<String, String> {
+    call("td_gemini_upload_start", args! { "providerId": provider_id, "name": name, "mime": mime, "size": size }).await
+}
+pub async fn gemini_upload_chunk(upload_id: &str, offset: u64, data: &str, last: bool) -> Result<Option<Image>, String> {
+    call("td_gemini_upload_chunk", args! { "uploadId": upload_id, "offset": offset, "data": data, "last": last }).await
+}
+pub async fn gemini_upload_cancel(upload_id: &str) {
+    let _ = call0("td_gemini_upload_cancel", args! { "uploadId": upload_id }).await;
 }
 pub async fn chat_memory_add(conversation_id: &str, text: &str) -> Result<Vec<PinnedMemory>, String> {
     call("td_chat_memory_add", args! { "conversationId": conversation_id, "text": text }).await

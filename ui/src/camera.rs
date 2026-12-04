@@ -64,5 +64,5 @@ pub fn snapshot(video: &web_sys::HtmlVideoElement) -> Option<Image> {
     ctx.draw_image_with_html_video_element_and_dw_and_dh(video, 0.0, 0.0, w * scale, h * scale).ok()?;
     let url = canvas.to_data_url_with_type_and_encoder_options("image/jpeg", &wasm_bindgen::JsValue::from_f64(0.8)).ok()?;
     let data = url.split_once(',')?.1.to_string();
-    Some(Image { mime: "image/jpeg".into(), data })
+    Some(Image { mime: "image/jpeg".into(), data, ..Default::default() })
 }

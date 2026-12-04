@@ -35,6 +35,8 @@ pub struct Live {
 #[derive(Clone, PartialEq)]
 pub enum Attachment {
     Reading(String),
+    /// A big file on its way to Gemini: tag, name, percent.
+    Uploading(String, String, u8),
     Picture(String, Image),
     File(FileText),
 }
@@ -195,7 +197,7 @@ impl Ctx {
             bridge::show_window().await;
             if !self.settings.with_untracked(|s| s.imported_v1) {
                 crate::migrate::run(self).await;
-            } else if !self.settings.with_untracked(|s| s.imported_v1_extras) {
+            } else if !self.settings.with_untracked(|s| s.imported_v1_extras && s.imported_v1_tools) {
                 crate::migrate::run_extras(self).await;
             }
             if let Ok(p) = bridge::providers().await {
@@ -282,6 +284,13 @@ impl Ctx {
     }
 
     /// The selected model's name when it is a Gemini model.
+    /// The Gemini provider of the chosen model (None for other AIs).
+    pub fn gemini_provider(&self) -> Option<String> {
+        self.gemini_model()?;
+        let sel = self.settings.with_untracked(|s| s.selected_model.clone());
+        sel.split_once("::").map(|(p, _)| p.to_string())
+    }
+
     pub fn gemini_model(&self) -> Option<String> {
         let sel = self.settings.with(|s| s.selected_model.clone());
         let (pid, model) = split_model_id(&sel)?;
@@ -379,6 +388,51 @@ impl Ctx {
         }
     }
 
+    /// The Tools as they are switched now.
+    pub fn tools_now(&self) -> talkdude_core::ChatTools {
+        self.settings.with_untracked(|s| talkdude_core::ChatTools {
+            web: s.web,
+            think: s.think,
+            thinking_level: s.thinking_level.clone(),
+            code_execution: s.code_execution,
+        })
+    }
+
+    /// Saves the Tools: for the open chat, and as the start for new chats.
+    pub fn save_tools(self) {
+        self.save_settings();
+        if let Some(cid) = self.current.get_untracked() {
+            self.keep_tools(cid);
+        }
+    }
+
+    /// Remembers the current Tools for this chat.
+    pub fn keep_tools(self, cid: String) {
+        let t = self.tools_now();
+        self.conversations.update(|cs| {
+            if let Some(c) = cs.iter_mut().find(|c| c.id == cid) {
+                c.tools = Some(t.clone());
+            }
+        });
+        spawn_local(async move {
+            let _ = bridge::conversation_tools(&cid, &t).await;
+        });
+    }
+
+    /// Switches the Tools to the ones this chat had.
+    fn apply_tools(&self, id: &str) {
+        if let Some(t) = self.conversations.with_untracked(|cs| cs.iter().find(|c| c.id == id).and_then(|c| c.tools.clone())) {
+            self.settings.update(|s| {
+                s.web = t.web;
+                s.think = t.think;
+                if !t.thinking_level.is_empty() {
+                    s.thinking_level = t.thinking_level.clone();
+                }
+                s.code_execution = t.code_execution;
+            });
+        }
+    }
+
     pub fn save_settings(self) {
         let s = self.settings.get_untracked();
         spawn_local(async move {
@@ -436,6 +490,7 @@ impl Ctx {
                 self.settings.update(|s| s.selected_model = model);
             }
         }
+        self.apply_tools(&id);
         self.reload_messages(id);
     }
 
@@ -458,6 +513,7 @@ impl Ctx {
                     let id = c.id.clone();
                     self.conversations.update(|cs| cs.insert(0, c));
                     self.current.set(None);
+                    self.keep_tools(id.clone());
                     self.open(id);
                 }
                 Err(e) => self.notify(e),
@@ -634,6 +690,10 @@ impl Ctx {
     pub fn send(self, text: String) -> bool {
         let text = text.trim().to_string();
         let atts = self.attachments.get_untracked();
+        if atts.iter().any(|a| matches!(a, Attachment::Uploading(..))) {
+            self.notify("Still sending the file to Gemini…");
+            return false;
+        }
         if atts.iter().any(|a| matches!(a, Attachment::Reading(_))) {
             self.notify("Still reading the attached file…");
             return false;
@@ -669,6 +729,7 @@ impl Ctx {
                         self.conversations.update(|cs| cs.insert(0, c));
                         self.current.set(Some(id.clone()));
                         self.messages.set(vec![]);
+                        self.keep_tools(id.clone());
                         id
                     }
                     Err(e) => {

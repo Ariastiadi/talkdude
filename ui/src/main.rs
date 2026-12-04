@@ -625,21 +625,27 @@ fn Bubble(m: Message, last: bool, last_user: bool) -> impl IntoView {
                 <div class="msg-images">
                     {images.iter().map(|i| {
                         let src = format!("data:{};base64,{}", i.mime, i.data);
-                        if i.mime.starts_with("audio/") {
+                        if i.file.is_some() || i.mime == "application/pdf" {
+                            let label = if i.name.is_empty() { "PDF".to_string() } else { i.name.clone() };
+                            let note = i.file.as_ref().map(|f| {
+                                if f.expires > js_sys::Date::now() as i64 { "Sent to Gemini, kept 48 hours" } else { "Gemini no longer keeps this file" }
+                            });
+                            view! { <span class="file-chip" title=note.unwrap_or("")>{if i.mime.starts_with("video/") { icons::camera().into_any() } else if i.mime.starts_with("audio/") { icons::speaker().into_any() } else { icons::doc().into_any() }}{label}</span> }.into_any()
+                        } else if i.mime.starts_with("audio/") {
                             view! { <audio class="msg-audio" controls=true src=src></audio> }.into_any()
                         } else if i.mime.starts_with("video/") {
                             view! { <video class="msg-video" controls=true src=src></video> }.into_any()
                         } else if i.mime.starts_with("image/") {
                             view! { <img class="msg-img" src=src alt="Attached picture" /> }.into_any()
                         } else {
-                            view! { <span class="file-chip">{icons::doc()}"PDF"</span> }.into_any()
+                            view! { <span class="file-chip">{icons::doc()}{i.mime.clone()}</span> }.into_any()
                         }
                     }).collect_view()}
                 </div>
             })}
             {(!files.is_empty()).then(|| view! {
                 <div class="msg-files">
-                    {files.iter().map(|f| view! { <span class="file-chip">{icons::doc()}{f.name.clone()}</span> }).collect_view()}
+                    {files.iter().filter(|f| !(f.native && images.iter().any(|i| i.name == f.name))).map(|f| view! { <span class="file-chip">{icons::doc()}{f.name.clone()}</span> }).collect_view()}
                 </div>
             })}
             {(!thinking.is_empty()).then(|| view! {
@@ -975,10 +981,25 @@ fn Composer() -> impl IntoView {
                         let remove = move |_| c.attachments.update(|v| { if i < v.len() { v.remove(i); } });
                         match a {
                             Attachment::Reading(_) => view! { <span class="file-chip reading">{icons::doc()}"Reading…"</span> }.into_any(),
-                            Attachment::Picture(name, img) if !img.mime.starts_with("image/") => view! {
-                                <span class="file-chip">{if img.mime.starts_with("video/") { icons::camera().into_any() } else { icons::speaker().into_any() }}{name.clone()}
-                                    <button class="chip-x" aria-label="Remove file" on:click=remove>{icons::close()}</button></span>
+                            Attachment::Uploading(_, name, pct) => view! {
+                                <span class="file-chip reading" title="Sending to Gemini (it keeps the file 48 hours)">{icons::upload()}{format!("{name} · {pct}%")}
+                                    <button class="chip-x" aria-label="Stop sending" on:click=remove>{icons::close()}</button></span>
                             }.into_any(),
+                            // A PDF's text for other AIs travels with the PDF chip.
+                            Attachment::File(f) if f.native => ().into_any(),
+                            Attachment::Picture(name, img) if !img.mime.starts_with("image/") || img.file.is_some() => {
+                                let icon = if img.mime.starts_with("video/") { icons::camera().into_any() } else if img.mime.starts_with("audio/") { icons::speaker().into_any() } else { icons::doc().into_any() };
+                                let (n1, n2) = (name.clone(), name.clone());
+                                // Removing a PDF also removes its text.
+                                let remove_all = move |_| c.attachments.update(|v| {
+                                    if i < v.len() { v.remove(i); }
+                                    v.retain(|x| !matches!(x, Attachment::File(f) if f.native && f.name == n2));
+                                });
+                                view! {
+                                    <span class="file-chip" title=if img.file.is_some() { "Sent to Gemini (kept 48 hours)" } else { "" }>{icon}{n1}
+                                        <button class="chip-x" aria-label="Remove file" on:click=remove_all>{icons::close()}</button></span>
+                                }.into_any()
+                            }
                             Attachment::Picture(_, img) => view! {
                                 <span class="pic-chip"><img src=format!("data:{};base64,{}", img.mime, img.data) alt="Picture to send" />
                                     <button class="chip-x" aria-label="Remove picture" on:click=remove>{icons::close()}</button></span>
@@ -1061,9 +1082,10 @@ fn ToolsBar() -> impl IntoView {
     let web = Signal::derive(move || c.settings.with(|s| s.web));
     let think = Signal::derive(move || c.settings.with(|s| s.think));
     let code = Signal::derive(move || c.settings.with(|s| s.code_execution));
+    // Tools belong to the open chat (and are the start for new chats).
     let save = move |f: fn(&mut bridge::Settings)| {
         c.settings.update(f);
-        c.save_settings();
+        c.save_tools();
     };
     let shows_think = move || c.model_thinks();
     let shows_code = move || c.model_runs_code();
@@ -1102,7 +1124,7 @@ fn ToolsBar() -> impl IntoView {
                                         let l = *l;
                                         view! {
                                             <button class="chip level" class:on=move || c.settings.with(|s| s.thinking_level == l)
-                                                on:click=move |_| { c.settings.update(|s| s.thinking_level = l.to_string()); c.save_settings(); }>
+                                                on:click=move |_| { c.settings.update(|s| s.thinking_level = l.to_string()); c.save_tools(); }>
                                                 {match l { "low" => "Low", "medium" => "Medium", _ => "High" }}
                                             </button>
                                         }
