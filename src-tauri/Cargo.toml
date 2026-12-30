@@ -1,6 +1,6 @@
 [package]
 name = "talkdude"
-version = "2.0.6"
+version = "2.0.7"
 description = "talkdude - multi-provider AI chat companion"
 authors = ["Ariastiadi", "iamlooper (original Lumi AI)"]
 edition = "2021"
