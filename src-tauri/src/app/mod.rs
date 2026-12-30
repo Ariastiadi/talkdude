@@ -256,8 +256,45 @@ pub async fn td_chat(
     on_event: Channel<StreamEvent>,
 ) -> Result<Option<Message>, String> {
     let app: AppState = state.inner().clone();
+    // Words are passed on in small bunches (every ~50 ms at most) instead of one
+    // message per word: each message to the screen costs time, most on phones.
+    let pending = std::sync::Mutex::new((String::new(), String::new(), std::time::Instant::now()));
     let sink: talkdude_app::Sink = Arc::new(move |ev| {
-        let _ = on_event.send(ev);
+        let Ok(mut p) = pending.lock() else {
+            let _ = on_event.send(ev);
+            return;
+        };
+        let flush = |p: &mut (String, String, std::time::Instant)| {
+            if !p.1.is_empty() {
+                let _ = on_event.send(StreamEvent::Thinking(std::mem::take(&mut p.1)));
+            }
+            if !p.0.is_empty() {
+                let _ = on_event.send(StreamEvent::Text(std::mem::take(&mut p.0)));
+            }
+            p.2 = std::time::Instant::now();
+        };
+        match ev {
+            StreamEvent::Text(t) => {
+                if !p.1.is_empty() {
+                    flush(&mut *p);
+                }
+                p.0.push_str(&t);
+            }
+            StreamEvent::Thinking(t) => {
+                if !p.0.is_empty() {
+                    flush(&mut *p);
+                }
+                p.1.push_str(&t);
+            }
+            other => {
+                flush(&mut *p);
+                let _ = on_event.send(other);
+                return;
+            }
+        }
+        if p.2.elapsed() >= std::time::Duration::from_millis(50) {
+            flush(&mut *p);
+        }
     });
     app.chat(conversation_id, options, now, sink).await
 }
