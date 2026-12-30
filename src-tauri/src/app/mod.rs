@@ -227,11 +227,6 @@ pub fn td_chat_memory_remove(state: State<'_, AppState>, conversation_id: String
 }
 
 #[tauri::command]
-pub fn td_messages_truncate(state: State<'_, AppState>, conversation_id: String, message_id: String) -> Result<(), String> {
-    state.messages_truncate(&conversation_id, &message_id)
-}
-
-#[tauri::command]
 pub fn td_message_set_text(state: State<'_, AppState>, message_id: String, text: String) -> Result<Message, String> {
     state.message_set_text(&message_id, &text)
 }
