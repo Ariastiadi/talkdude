@@ -198,6 +198,11 @@ jobs:
   build-android:
     name: Build Android
     runs-on: ubuntu-latest
+    env:
+      # 64-bit ARM phones: the on-device AI uses the dot-product and half-precision
+      # instructions of ARMv8.2 (2018+), several times faster than plain ARMv8.0.
+      # The app checks the processor before loading a model (llm.rs cpu_ok).
+      GGML_CPU_ARM_ARCH: armv8.2-a+dotprod+fp16
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -389,6 +394,50 @@ jobs:
 
   # Apple Silicon Macs. Not signed with an Apple developer ID, so the first
   # launch needs right-click → Open. A failure here doesn't block the release.
+  check-android:
+    name: Android emulator check (API ${{ matrix.api }})
+    needs: build-android
+    runs-on: ubuntu-latest
+    # Reports problems; a release does not wait for it.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 35]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Get the Android build
+        uses: actions/download-artifact@v5
+        with:
+          name: talkdude-android
+          path: out
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start talkdude on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/android-check.sh "$(ls out/*x86_64*.apk | head -1)"
+
+      - name: Keep screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: android-check-api${{ matrix.api }}
+          path: check/
+
   build-macos:
     name: Build macOS
     runs-on: macos-latest
