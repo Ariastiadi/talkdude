@@ -15,6 +15,7 @@ talkdude-core = { path = "../crates/core" }
 leptos = { version = "0.8", features = ["csr"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+futures-util = { version = "0.3", default-features = false }
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
   "Window", "Document", "Element", "HtmlElement", "HtmlTextAreaElement", "HtmlSelectElement",

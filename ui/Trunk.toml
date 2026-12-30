@@ -4,6 +4,8 @@ dist = "dist"
 # Relative asset paths so the same build works inside the app and as a local file.
 public_url = "./"
 filehash = true
+# Trunk's own loader waits at the top level of the script, which WebViews before 89 can't read.
+pattern_script = '<script type="module">import init from "{base}{js}"; init({ module_or_path: "{base}{wasm}" });</script>'
 
 [serve]
 port = 1420
