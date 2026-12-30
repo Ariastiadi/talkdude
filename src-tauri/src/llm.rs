@@ -413,12 +413,24 @@ fn cpu_ok() -> Result<(), String> {
     Ok(())
 }
 
+/// How many cores the model uses. Every step waits for the slowest one, so slow
+/// cores (the small ones in a phone, the second thread of a desktop core) only hold it back.
 fn default_threads() -> i32 {
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-    // Leave a core or two for the UI; phones have big.LITTLE cores.
-    // Phones: the fast "big" cores are usually 4 or fewer.
-    let max = if cfg!(target_os = "android") { 4 } else { 8 };
-    (n.saturating_sub(2)).clamp(1, max) as i32
+    if cfg!(target_os = "android") {
+        let speeds: Vec<u32> = (0..n)
+            .filter_map(|i| std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/cpufreq/cpuinfo_max_freq")).ok())
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
+        return fast_cores(&speeds).unwrap_or(n.saturating_sub(2)).clamp(2, 4) as i32;
+    }
+    num_cpus::get_physical().min(n.saturating_sub(1)).clamp(1, 8) as i32
+}
+
+/// Cores faster than the slowest kind; None when they are all the same or unknown.
+fn fast_cores(speeds: &[u32]) -> Option<usize> {
+    let slowest = speeds.iter().min()?;
+    Some(speeds.iter().filter(|s| *s > slowest).count()).filter(|n| *n > 0)
 }
 
 #[tauri::command]
@@ -525,4 +537,16 @@ fn expected_size(file: &str) -> Option<u64> {
         }
     }
     talkdude_app::stt::STT_MODELS.iter().find(|m| m.file == file).map(|m| m.size)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_fast_cores() {
+        let phone = |fast: usize, slow: usize| [vec![2_400_000; fast], vec![1_800_000; slow]].concat();
+        assert_eq!(super::fast_cores(&phone(2, 6)), Some(2));
+        assert_eq!(super::fast_cores(&phone(4, 4)), Some(4));
+        assert_eq!(super::fast_cores(&phone(0, 8)), None);
+        assert_eq!(super::fast_cores(&[]), None);
+    }
 }

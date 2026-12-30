@@ -107,7 +107,6 @@ pub fn run() {
             app::td_gemini_upload_cancel,
             app::td_chat_memory_remove,
             app::td_import_v1_extras,
-            app::td_messages_truncate,
             app::td_chat_stop,
             app::td_message_variant,
             app::td_message_set_text,
@@ -134,6 +133,21 @@ pub fn run() {
             app::stt::td_transcribe_stop,
             app::stt::td_stt_unload,
         ])
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running tauri application");
+}
+
+/// The app's configuration. WebViews before 97 don't know 'wasm-unsafe-eval' and would refuse
+/// to start the screen; only they get the older, wider word for it.
+fn context() -> tauri::Context<tauri::Wry> {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(target_os = "android")]
+    if std::env::var("TALKDUDE_WEBVIEW").ok().and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v < 97) {
+        use tauri::utils::config::{Csp, CspDirectiveSources};
+        if let Some(Csp::DirectiveMap(csp)) = &mut context.config_mut().app.security.csp {
+            csp.insert("script-src".into(), CspDirectiveSources::Inline("'self' 'unsafe-eval'".into()));
+        }
+    }
+    context
 }
