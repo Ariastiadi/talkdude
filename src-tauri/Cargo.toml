@@ -34,6 +34,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 # Native on-device AI (llama.cpp). OpenMP off; on Android link libc++ statically.
 llama-cpp-2 = { version = "=0.1.158", default-features = false, features = ["android-static-stdcxx", "mtmd"] }
+num_cpus = "1"
 # Pictures arrive from the WebView as base64.
 base64 = "0.22"
 # talkdude 2: providers, streaming and markdown (shared with the UI), and the
