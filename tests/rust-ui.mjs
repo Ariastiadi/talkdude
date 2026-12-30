@@ -139,12 +139,12 @@ const mock = () => {
       case "td_gemini_upload_chunk": {
         const u = db.upload;
         u.offsets.push(a.offset); u.chunks++; u.got += atob(a.data).length;
+        while (db.uploadWaits && !db.uploadCancelled) await new Promise((r) => setTimeout(r, 50));
         if (!a.last) return null;
         return { mime: u.mime, data: "", name: u.name, file: { uri: "https://generativelanguage.googleapis.com/v1beta/files/abc", provider: "gemini", expires: Date.now() + 47 * 3600e3, size: u.size } };
       }
       case "td_gemini_upload_cancel": db.uploadCancelled = true; return null;
       case "td_import_v1_extras": db.extras = a.data; db.settings.importedV1Extras = true; return null;
-      case "td_messages_truncate": { const i = db.msgs.findIndex((m) => m.id === a.messageId); if (i >= 0) db.msgs.splice(i); return null; }
       case "td_chat_stop": db.stops++; if (running[a.conversationId]) running[a.conversationId].stop = true; return null;
       case "td_extract": {
         const text = atob(a.data);
@@ -934,6 +934,7 @@ async function run(viewport) {
   check("PDF sent as a file, its text kept for other AIs", pdfI && pdfI.data.length > 0 && pdfI.name === "r.pdf" && sentG.files.length === 1 && sentG.files[0].native === true, JSON.stringify(sentG.files));
   check("message shows the files once", (await page.$$eval(".msg.user .file-chip", (els) => els.map((e) => e.textContent.trim()))).join(",") === "talk.mp4,r.pdf");
   // Stopping an upload half way.
+  await page.evaluate(() => { __db.uploadWaits = true; });
   await page.setInputFiles(".hidden-input", [{ name: "long.mov", mimeType: "video/quicktime", buffer: Buffer.alloc(40 * 1024 * 1024, 1) }]);
   await page.waitForSelector('.attach-row [aria-label="Stop sending"]');
   await page.click('.attach-row [aria-label="Stop sending"]');
