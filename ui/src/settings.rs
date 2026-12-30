@@ -430,7 +430,7 @@ fn Device() -> impl IntoView {
         <p class="hint">{if cfg!(feature = "web") {
             "Start with Qwen 2.5 0.5B: in Edge the AI is slower than in the app. Downloads come from Hugging Face."
         } else {
-            "On a phone, start with Qwen 3.5 0.8B. Downloads come from Hugging Face."
+            "On a phone, start with Qwen 2.5 1.5B, or Qwen 3.5 0.8B to use pictures. Downloads come from Hugging Face."
         }}</p>
     }
 }

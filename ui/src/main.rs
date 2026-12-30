@@ -414,18 +414,19 @@ fn ModelPicker() -> impl IntoView {
 #[component]
 fn Header() -> impl IntoView {
     let c = ctx();
-    let title = move || {
+    // A memo: the title is only drawn again when it really changes, not with every change to a chat.
+    let title = Memo::new(move |_| {
         c.current_conversation().and_then(|cv| {
             cv.character_id.as_ref().and_then(|id| c.character_of(id)).map(|ch| (ch.avatar, ch.name))
         })
-    };
+    });
     view! {
-        <header class="topbar">
+        <header class="topbar" class:with-character=move || title.with(Option::is_some)>
             <button class="icon-btn menu-btn" aria-label="Chats" on:click=move |_| c.sidebar_open.update(|o| *o = !*o)>
                 {icons::menu()}
             </button>
             <Show when=move || !c.characters_open.get() fallback=|| view! { <div class="topbar-title">"Characters"</div> }>
-                {move || title().map(|(a, n)| view! { <div class="topbar-title char-title"><span class="conv-avatar">{avatar_text(&a)}</span>{n}</div> })}
+                {move || title.get().map(|(a, n)| view! { <div class="topbar-title char-title"><span class="conv-avatar">{avatar_text(&a)}</span><span class="title-name">{n}</span></div> })}
                 <ModelPicker />
                 <button class="icon-btn memory-btn" title="Memory: what talkdude knows about you" aria-label="Memory"
                     on:click=move |_| c.open_settings(SettingsTab::Memory)>{icons::notebook()}</button>
