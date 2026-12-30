@@ -325,7 +325,7 @@ fn run_worker(rx: mpsc::Receiver<Job>) {
                             }
                         });
                         let loaded_eyes = if mtmd.is_some() { mmproj.clone() } else { None };
-                        current = Some(Loaded { model, n_ctx, n_threads, mtmd });
+                        current = Some(Loaded { session: None, model: Box::new(model), n_ctx, n_threads, mtmd, force_snapshots: false });
                         *LOADED.lock().unwrap() = Some((path, loaded_eyes));
                         Ok(())
                     }
@@ -344,7 +344,7 @@ fn run_worker(rx: mpsc::Receiver<Job>) {
                 reply,
             } => {
                 let cancelled = move || STOP_EPOCH.load(Ordering::SeqCst) != epoch || stopped().lock().unwrap().contains(&req_id);
-                let res = match &current {
+                let res = match current.as_mut() {
                     None => Err("No on-device model is loaded.".to_string()),
                     Some(l) => {
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -379,7 +379,7 @@ fn stopped() -> &'static Mutex<HashSet<u64>> {
 
 fn generate(
     backend: &LlamaBackend,
-    l: &Loaded,
+    l: &mut Loaded,
     messages: &[ChatMessage],
     params: &GenParams,
     images: &[Vec<u8>],
@@ -387,6 +387,30 @@ fn generate(
     on_token: &Channel<String>,
 ) -> Result<(), String> {
     llm_core::generate(backend, l, messages, params, images, cancelled, &mut |t| { let _ = on_token.send(t); })
+}
+
+/// The 64-bit Android engine is built for ARMv8.2 phones (dot-product and half-precision
+/// instructions, from about 2018), which makes it several times faster. Older processors
+/// would crash on those instructions, so they get a clear message instead.
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+fn cpu_ok() -> Result<(), String> {
+    extern "C" {
+        fn getauxval(t: std::os::raw::c_ulong) -> std::os::raw::c_ulong;
+    }
+    const AT_HWCAP: std::os::raw::c_ulong = 16;
+    const HWCAP_ASIMDHP: std::os::raw::c_ulong = 1 << 10;
+    const HWCAP_ASIMDDP: std::os::raw::c_ulong = 1 << 20;
+    let caps = unsafe { getauxval(AT_HWCAP) };
+    if caps & HWCAP_ASIMDDP != 0 && caps & HWCAP_ASIMDHP != 0 {
+        Ok(())
+    } else {
+        Err("This phone's processor is too old for on-device AI (it needs a 2018 or newer processor). Use Gemini or another AI provider instead.".into())
+    }
+}
+
+#[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+fn cpu_ok() -> Result<(), String> {
+    Ok(())
 }
 
 fn default_threads() -> i32 {
@@ -400,6 +424,7 @@ fn default_threads() -> i32 {
 #[tauri::command]
 /// Loads a model (and its "eyes"). Returns true when the eyes are loaded.
 pub async fn llm_load(app: AppHandle, file: String, n_ctx: Option<u32>, mmproj: Option<String>) -> Result<bool, String> {
+    cpu_ok()?;
     let path = model_path(&app, &file)?;
     if !path.exists() {
         return Err("This model is not downloaded yet.".into());
