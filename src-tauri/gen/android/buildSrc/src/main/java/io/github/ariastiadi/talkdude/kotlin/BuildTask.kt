@@ -53,6 +53,8 @@ open class BuildTask : DefaultTask() {
         project.exec {
             workingDir(File(project.projectDir, rootDirRel))
             executable(executable)
+            // llama.cpp would hand this 64-bit ARM setting to every processor type.
+            if (target != "aarch64") environment.remove("GGML_CPU_ARM_ARCH")
             args(args)
             if (project.logger.isEnabled(LogLevel.DEBUG)) {
                 args("-vv")
