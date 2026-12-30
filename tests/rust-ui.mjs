@@ -798,6 +798,38 @@ async function run(viewport) {
 }
 
 {
+  // Phone with a touch screen: a tap on a chat in the list opens it, at its newest message.
+  const page = await browser.newPage({ viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(mock);
+  await page.addInitScript(() => {
+    const db = window.__db;
+    db.providers.push({ id: "p1", kind: "openai", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", models: ["m"] });
+    db.keys.p1 = "k";
+    Object.assign(db.settings, { selectedModel: "p1::m", importedV1: true, importedV1Extras: true, importedV1Tools: true });
+    db.convs.push({ id: "long", title: "A long chat about many things, with a long title", model: "p1::m", created: 1, updated: 5, characterId: null, pinned: true, archived: false, memories: [] });
+    for (let i = 0; i < 90; i++) db.msgs.push({ id: "L" + i, conversationId: "long", role: i % 2 ? "model" : "user", text: i % 2 ? "Answer " + i + ". " + "More words here. ".repeat(20) : "Question " + i, thinking: "", images: [], error: null, created: i, files: [], sources: [], variants: [], variant: 0 });
+  });
+  await page.goto(url);
+  await page.waitForSelector(".composer textarea");
+  await page.tap(".menu-btn");
+  await page.waitForTimeout(300);
+  await page.tap(".conv-name >> text=A long chat");
+  await page.waitForSelector(".msg.model >> text=Answer 89.");
+  check("tap on a chat in the list opens it", !(await page.evaluate(() => document.querySelector(".shell").classList.contains("drawer-open"))));
+  await page.waitForTimeout(300);
+  check("chat opens at the newest message", await page.evaluate(() => { const c = document.querySelector(".chat"); return c.scrollHeight - c.scrollTop - c.clientHeight < 4; }));
+  check("long chat shows the newest 40 first", (await page.$$(".msg")).length === 40);
+  await page.evaluate(() => { document.querySelector(".chat").scrollTop = 0; });
+  await page.tap(".earlier-btn");
+  await page.waitForFunction(() => document.querySelectorAll(".msg").length === 80);
+  check("earlier messages on request", true);
+  check("no errors on a touch phone", errors.length === 0, errors.join(" | "));
+  await page.close();
+}
+
+{
   // Phone.
   const { page, errors } = await run({ width: 390, height: 800, deviceScaleFactor: 2 });
   await page.waitForSelector(".welcome");
