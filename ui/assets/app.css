@@ -143,7 +143,8 @@ button:disabled { cursor: default; opacity: .45; }
 .chip { border: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface); border-radius: var(--md-sys-shape-corner-full); padding: 7px 14px; font-size: 14px; }
 .chip:hover { background: var(--md-sys-color-surface-container-high); }
 .topbar-title { font-weight: 600; display: flex; align-items: center; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.char-title { max-width: 40vw; min-width: 0; }
+.char-title { flex: none; max-width: 34vw; }
+.title-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* Characters */
 .chars { flex: 1; overflow-y: auto; padding: 8px 16px 32px; }
@@ -353,6 +354,8 @@ label:has(> .hidden-input:focus-visible) { outline: 2px solid var(--md-sys-color
   .drawer-open .sidebar { transform: none; }
   .drawer-open .scrim { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 14; background: rgb(0 0 0 / .4); }
   .menu-btn { display: inline-grid; }
+  /* Room for the character's name; Memory is also in Settings. */
+  .with-character .memory-btn { display: none; }
   .conv .conv-actions { opacity: 1; }
   .composer-note { display: none; }
   .dialog-scrim { padding: 0; }
