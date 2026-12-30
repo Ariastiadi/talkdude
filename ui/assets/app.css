@@ -54,7 +54,9 @@ button:disabled { cursor: default; opacity: .45; }
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%); visibility: hidden;
   background: inherit; border-radius: var(--md-sys-shape-corner-full); padding-left: 4px;
 }
-.conv:hover .conv-actions, .conv.active .conv-actions, .conv:focus-within .conv-actions { visibility: visible; }
+.conv.active .conv-actions, .conv:has(:focus-visible) .conv-actions { visibility: visible; }
+/* Only with a mouse: on touch screens a tap on the title must never land on a button. */
+@media (hover: hover) { .conv:hover .conv-actions { visibility: visible; } }
 .danger-chip { border: 0; border-radius: var(--md-sys-shape-corner-full); padding: 4px 10px; background: var(--td-accent); color: var(--td-on-accent); font-size: 13px; }
 .side-link { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border: 0; background: none; border-radius: var(--md-sys-shape-corner-medium); }
 .side-link:hover, .side-link.active { background: var(--md-sys-color-surface-container-high); }
@@ -439,7 +441,9 @@ label:has(> .hidden-input:focus-visible) { outline: 2px solid var(--md-sys-color
 .side-label { font-size: 12px; font-weight: 600; color: var(--md-sys-color-on-surface-variant); padding: 10px 12px 4px; text-transform: uppercase; letter-spacing: .04em; }
 .conv-check { accent-color: var(--td-accent); width: 18px; height: 18px; margin-left: 10px; flex: none; }
 .conv.picked { background: var(--md-sys-color-surface-container-high); }
-.conv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-title { display: flex; align-items: center; }
+/* The name itself cuts off long titles, so the button never scrolls sideways when tapped. */
+.conv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-bar { display: flex; align-items: center; gap: 4px; padding: 10px 12px; border-top: 1px solid var(--md-sys-color-outline-variant); }
 .select-count { flex: 1; font-size: 14px; }
 .danger-icon { color: var(--td-accent); }
@@ -532,4 +536,8 @@ label:has(> .hidden-input:focus-visible) { outline: 2px solid var(--md-sys-color
 /* === Sound and video in messages === */
 .msg-audio { width: min(300px, 70vw); }
 .msg-video { max-width: min(320px, 75vw); max-height: 260px; border-radius: 14px; }
-.conv:focus-within { background: var(--md-sys-color-surface-container-high); }
+.conv:has(:focus-visible) { background: var(--md-sys-color-surface-container-high); }
+
+/* Long chats: the browser skips messages that are off screen. */
+.msg:not(.live) { content-visibility: auto; contain-intrinsic-size: auto 120px; }
+.earlier-btn { align-self: center; margin: 8px auto; display: block; }
