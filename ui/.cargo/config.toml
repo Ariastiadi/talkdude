@@ -1,0 +1,9 @@
+# Android WebViews from 80 to 95 can't load WebAssembly that uses reference types or
+# multivalue. Rust's own library is marked as using them (it doesn't), so the list of
+# features is given to the linker as well; wasm-bindgen reads it from there.
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "-C", "target-feature=-reference-types,-multivalue",
+  "-C", "link-arg=--no-check-features",
+  "-C", "link-arg=--features=bulk-memory,bulk-memory-opt,mutable-globals,nontrapping-fptoint,sign-ext",
+]
