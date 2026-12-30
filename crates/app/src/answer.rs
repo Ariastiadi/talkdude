@@ -396,12 +396,19 @@ impl<H: Host> App<H> {
             parts.push(p);
         }
         if ctx.settings.learning {
-            let limit = if device_model.is_some() { 6 } else { 12 };
-            let picked = memory::relevant(&ctx.notes, &user_text, limit, now_ms());
+            // On-device models keep the chat in memory between answers, but only while the
+            // start of the prompt stays the same: they get the same notes all day.
+            let picked = if device_model.is_some() {
+                memory::relevant(&ctx.notes, "", 6, now_ms() / 86_400_000 * 86_400_000)
+            } else {
+                memory::relevant(&ctx.notes, &user_text, 12, now_ms())
+            };
             let ids: Vec<String> = picked.iter().map(|n| n.id.clone()).collect();
             if let Some(p) = memory::notes_prompt(&picked) {
                 parts.push(p);
-                let _ = self.with_store(|s| s.note_used(&ids));
+                if device_model.is_none() {
+                    let _ = self.with_store(|s| s.note_used(&ids));
+                }
             }
         }
         if !ctx.pinned.is_empty() {
@@ -420,7 +427,12 @@ impl<H: Host> App<H> {
         }
         if !is_character {
             if let Some(now) = now.filter(|n| !n.trim().is_empty()) {
-                parts.push(format!("Current date and time: {}.", now.trim()));
+                if device_model.is_some() {
+                    // The date only, so the prompt stays the same from message to message.
+                    parts.push(format!("Today's date: {}.", now.split(',').next().unwrap_or(&now).trim()));
+                } else {
+                    parts.push(format!("Current date and time: {}.", now.trim()));
+                }
             }
         }
         if !web_blocks.is_empty() {
