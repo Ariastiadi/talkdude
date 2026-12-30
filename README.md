@@ -15,6 +15,8 @@
 
 ---
 
+> **New in 2.0.7:** faster. The on-device AI keeps the chat in memory between answers, so the next answer starts in a moment instead of reading the whole chat again, and on 64-bit phones it uses the faster instructions of 2018-and-newer processors. The screen keeps up with long answers on slower phones, long chats open at once (newest messages first, earlier ones on request), and typing no longer lags. Fixed: tapping a chat in the list on a phone sometimes did nothing, and a chat could open in the middle instead of at its newest message.
+>
 > **New in 2.0.6:** each chat keeps its own **Tools** (web search, thinking, code execution) as in talkdude 1. Gemini gets **big files** again: sound, video and PDF up to 2 GB go through Gemini's Files API (kept there 48 hours), and **PDFs go to Gemini as files**, so scanned PDFs can be read too (other AIs still get the PDF's text).
 >
 > **New in 2.0.5:** the last things from talkdude 1 are back: **archive** chats, **pinned memories** per chat (always sent to the AI there), editing **any** of your messages while the chat as it was stays as a version (‹ 1/2 ›), **continue from an answer in a new chat**, chat titles written by the AI, **copy** a character, sound and video files for Gemini, an OpenRouter preset with all models, and removing a model's picture support on its own. Chats moved from talkdude 1 by 2.0.0–2.0.4 get back their pinned memories, archive, earlier answers and edit versions.
@@ -50,7 +52,7 @@ Your chats are stored only on your device. talkdude has no server of its own.
 
 ## Features
 
-- **Works with no key at all.** Download a model once in Settings → On-device AI, then chat as much as you like, even in airplane mode: Qwen 3.5 0.8B (580 MB), 2B (1.4 GB) or 4B (3 GB), Qwen 2.5 0.5B / 1.5B, or Llama 3.2 1B. Downloads that get cut off continue where they stopped.
+- **Works with no key at all.** Download a model once in Settings → On-device AI, then chat as much as you like, even in airplane mode: Qwen 3.5 0.8B (580 MB), 2B (1.4 GB) or 4B (3 GB), Qwen 2.5 0.5B / 1.5B, or Llama 3.2 1B. Downloads that get cut off continue where they stopped. On 64-bit Android the on-device AI needs a processor from about 2018 or newer (ARMv8.2); older phones can use Gemini or another provider.
 - **The built-in AI can see.** Add picture support to a Qwen 3.5 model (one extra download) and attach a photo, fully offline. Qwen 3.5 can also **Think** before answering.
 - **Many providers in one model picker.** Gemini and Gemma, Claude, OpenAI, Groq, OpenRouter (free models), DeepSeek, Mistral, Ollama, or any OpenAI-compatible server.
 - **Memory, like ChatGPT, Gemini and Claude.** talkdude learns what you tell it about yourself and you can say it out loud: *“save to memory: I live in Bandung”*, *“ingat ya, aku suka kopi”*, *“lupakan soal kopi”*. The relevant notes go to the AI in every chat. See, search, edit or delete everything in Settings → Memory.
