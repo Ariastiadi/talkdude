@@ -1,1 +1,7 @@
-Faster: the on-device AI keeps the chat in memory between answers and uses the faster instructions of newer phones; long answers and long chats no longer make the screen lag. Fixed: tapping a chat in the list sometimes did nothing, and chats now open at the newest message.
+- On-device AI no longer reads the whole chat again before every answer, and uses faster instructions on 64-bit phones.
+- Long answers, long chats and typing are smoother on slow phones.
+- Web search reads pages at the same time.
+- Shorter, more direct default style.
+- Fixed: blank screen on phones with an old Android System WebView (80 to 96).
+- Fixed: tapping a chat in the list sometimes did nothing.
+- Fixed: a chat could open in the middle instead of at its newest message.
