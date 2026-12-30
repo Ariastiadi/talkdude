@@ -403,7 +403,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 35]
+        # Android 11 (WebView 83, an old one), 13 and 15.
+        api: [30, 33, 35]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -560,6 +561,14 @@ jobs:
             if [ ! -s "release/$f" ]; then echo "::warning::$f is missing (optional)"; fi
           done
 
+      # The store changelog of this version is also the text of the release page.
+      - name: Release notes
+        if: steps.tag.outputs.skip != '1'
+        run: |
+          IFS=. read -r major minor patch <<< "$(jq -r .version src-tauri/tauri.conf.json)"
+          notes="fastlane/metadata/android/en-US/changelogs/$((major * 1000000 + minor * 1000 + patch)).txt"
+          if [ -f "$notes" ]; then cp "$notes" notes.md; else : > notes.md; fi
+
       - name: Create Release
         if: steps.tag.outputs.skip != '1'
         uses: softprops/action-gh-release@v2
@@ -568,6 +577,7 @@ jobs:
           name: talkdude ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: release/*
+          body_path: notes.md
           generate_release_notes: true
           make_latest: true
         env:
