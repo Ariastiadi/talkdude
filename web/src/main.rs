@@ -129,7 +129,6 @@ async fn handle(cmd: &str, a: &JsValue) -> Result<JsValue, String> {
         "td_gemini_upload_cancel" => ok(Ok::<(), String>(app.gemini_upload_cancel(&arg::<String>(a, "uploadId")?))),
         "td_chat_memory_add" => ok(app.chat_memory_add(&arg::<String>(a, "conversationId")?, &arg::<String>(a, "text")?)),
         "td_chat_memory_remove" => ok(app.chat_memory_remove(&arg::<String>(a, "conversationId")?, &arg::<String>(a, "id")?)),
-        "td_messages_truncate" => ok(app.messages_truncate(&arg::<String>(a, "conversationId")?, &arg::<String>(a, "messageId")?)),
         "td_message_set_text" => ok(app.message_set_text(&arg::<String>(a, "messageId")?, &arg::<String>(a, "text")?)),
         "td_message_variant" => ok(app.message_variant(&arg::<String>(a, "messageId")?, arg(a, "index")?)),
         "td_run_code" => ok(app.run_code(&arg::<String>(a, "language")?, arg(a, "code")?).await),
