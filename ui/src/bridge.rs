@@ -336,9 +336,6 @@ pub async fn chat_memory_add(conversation_id: &str, text: &str) -> Result<Vec<Pi
 pub async fn chat_memory_remove(conversation_id: &str, id: &str) -> Result<Vec<PinnedMemory>, String> {
     call("td_chat_memory_remove", args! { "conversationId": conversation_id, "id": id }).await
 }
-pub async fn messages_truncate(conversation_id: &str, message_id: &str) -> Result<(), String> {
-    call0("td_messages_truncate", args! { "conversationId": conversation_id, "messageId": message_id }).await
-}
 pub async fn chat_stop(conversation_id: &str) -> Result<(), String> {
     call0("td_chat_stop", args! { "conversationId": conversation_id }).await
 }

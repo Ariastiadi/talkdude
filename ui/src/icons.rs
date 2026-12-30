@@ -43,4 +43,4 @@ pub fn code() -> impl IntoView { icon("M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14") }
 pub fn camera() -> impl IntoView { icon("M4 8h3l2-3h6l2 3h3v11H4zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z") }
 pub fn archive() -> impl IntoView { icon("M3 4h18v4H3zM5 8v12h14V8M10 12h4") }
 pub fn branch() -> impl IntoView { icon("M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9") }
-pub fn spark() -> impl IntoView { icon("M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z") }
+pub fn notebook() -> impl IntoView { icon("M7 3h12v18H7zM4 7h3M4 12h3M4 17h3M11 8h4M11 12h4") }

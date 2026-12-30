@@ -72,8 +72,8 @@ pub fn install(c: Ctx) {
         if let Some(t) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
             let tag = t.tag_name().to_ascii_lowercase();
             let typing = match tag.as_str() {
-                "input" => t.unchecked_ref::<web_sys::HtmlInputElement>().value().len() > 0,
-                "textarea" => t.unchecked_ref::<web_sys::HtmlTextAreaElement>().value().len() > 0,
+                "input" => !t.unchecked_ref::<web_sys::HtmlInputElement>().value().is_empty(),
+                "textarea" => !t.unchecked_ref::<web_sys::HtmlTextAreaElement>().value().is_empty(),
                 "select" => true,
                 _ => false,
             };

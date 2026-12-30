@@ -326,21 +326,6 @@ impl Ctx {
         });
     }
 
-    /// Keeps a piece of an answer in memory (used in later chats).
-    /// Saves a fact to talkdude's memory (used in every chat).
-    pub fn remember_everywhere(self, text: String) {
-        let t: String = text.trim().chars().take(600).collect();
-        if t.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            match bridge::note_add(&t).await {
-                Ok(()) => self.notify("Saved to memory for all chats"),
-                Err(e) => self.notify(e),
-            }
-        });
-    }
-
     /// Deletes the picked chats.
     pub fn delete_selected(self) {
         let ids: Vec<String> = self.selected.get_untracked().into_iter().collect();
@@ -965,7 +950,7 @@ impl Ctx {
                 } else if !scheduled.get() {
                     scheduled.set(true);
                     let f = flush.clone();
-                    let cb = wasm_bindgen::closure::Closure::once_into_js(move || f());
+                    let cb = wasm_bindgen::closure::Closure::once_into_js(f);
                     if let Some(w) = web_sys::window() {
                         let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 90);
                     }

@@ -29,6 +29,9 @@ use state::{ctx, Attachment, Ctx, SettingsTab};
 
 fn main() {
     console_error_panic_hook::set_once();
+    if let Some(boot) = document().get_element_by_id("boot") {
+        boot.remove();
+    }
     mount_to_body(App);
 }
 
@@ -425,7 +428,7 @@ fn Header() -> impl IntoView {
                 {move || title().map(|(a, n)| view! { <div class="topbar-title char-title"><span class="conv-avatar">{avatar_text(&a)}</span>{n}</div> })}
                 <ModelPicker />
                 <button class="icon-btn memory-btn" title="Memory: what talkdude knows about you" aria-label="Memory"
-                    on:click=move |_| c.open_settings(SettingsTab::Memory)>{icons::spark()}</button>
+                    on:click=move |_| c.open_settings(SettingsTab::Memory)>{icons::notebook()}</button>
                 <Show when=move || c.current.get().is_some()>
                     <button class="icon-btn pins-btn" class:on=move || !c.chat_memories().is_empty()
                         title="Pinned memories: always sent to the AI in this chat" aria-label="Pinned memories"
@@ -477,7 +480,7 @@ fn PinsPanel() -> impl IntoView {
                 <strong>"Pinned memories"</strong>
                 <button class="icon-btn small" aria-label="Close" data-close="" on:click=move |_| c.pins_open.set(false)>{icons::close()}</button>
             </div>
-            <p class="hint">"Always sent to the AI in this chat. Pin a message with its pin button, or add a note here."</p>
+            <p class="hint">"The AI always sees these in this chat."</p>
             <div class="pins-list">
                 {move || {
                     let list = c.chat_memories();
@@ -1319,7 +1322,7 @@ fn AiSetup() -> impl IntoView {
         <div class="setup-cards">
             <div class="setup-card">
                 <div class="setup-head">{icons::chip()}<span class="setup-title">"On-device AI"</span></div>
-                <p class="setup-sub">"No key · no limits · works offline. Runs on this device, so what you type stays on it (only links you paste are opened)."</p>
+                <p class="setup-sub">"Runs on this device. No key, no limits, works offline."</p>
                 {move || pick().map(|m| {
                     let (file, url, size, key2) = (m.file.clone(), m.url.clone(), m.size, m.key.clone());
                     view! {
@@ -1343,7 +1346,7 @@ fn AiSetup() -> impl IntoView {
             </div>
             <div class="setup-card">
                 <div class="setup-head">{icons::key()}<span class="setup-title">"Google Gemini"</span></div>
-                <p class="setup-sub">"Free key · smartest answers, pictures, files and Google Search."</p>
+                <p class="setup-sub">"Smarter answers, pictures, files and Google Search. Needs a free key."</p>
                 <button class="link-btn" on:click=move |_| { spawn_local(async move { bridge::open_url("https://aistudio.google.com/apikey").await }); }>"Get a free key at Google AI Studio"</button>
                 <div class="add-row">
                     <input type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key"

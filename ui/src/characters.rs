@@ -72,7 +72,7 @@ pub fn CharactersView() -> impl IntoView {
                         <span class="create-hero-art" aria-hidden="true"><span></span><span></span><span></span></span>
                         <span class="create-hero-text">
                             <span class="create-hero-title">"Create a Chat AI"</span>
-                            <span class="create-hero-sub">"Give it a name, a face and a personality. A new friend, a story character, anyone you like."</span>
+                            <span class="create-hero-sub">"Give it a name, a face and a personality."</span>
                         </span>
                         <span class="create-hero-go">"›"</span>
                     </button>

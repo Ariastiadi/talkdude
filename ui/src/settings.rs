@@ -226,7 +226,7 @@ fn Providers() -> impl IntoView {
                         }
                     </For>
                     <Show when=move || c.providers.with(|p| p.is_empty())>
-                        <p class="hint">"No providers yet. Pick one below — the free ones are listed first."</p>
+                        <p class="hint">"No providers yet. The free ones are listed first."</p>
                     </Show>
                 </div>
                 <div class="add-row">
@@ -238,16 +238,16 @@ fn Providers() -> impl IntoView {
                     </button>
                 </div>
                 <p class="hint">{if cfg!(feature = "web") {
-                    "Keys are kept by talkdude's own engine in this browser's private storage, only sent to the provider, and never shown again."
+                    "Keys stay in this browser's private storage and are only sent to their provider."
                 } else {
-                    "Keys are kept by the app itself (Windows Credential Manager / macOS Keychain / the app's private storage) and are never shown again."
+                    "Keys stay on this device and are only sent to their provider."
                 }}</p>
                 <h3 class="sub-title">"Answers"</h3>
                 <div class="form">
                     <label class="radio">
                         <input type="checkbox" prop:checked=move || c.settings.with(|s| s.fallback)
                             on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.fallback = on); c.save_settings(); } />
-                        "Keep going when a model hits its limit (another of your models answers)"
+                        "Use another model when one hits its limit"
                     </label>
                     <label class="radio">
                         <input type="checkbox" prop:checked=move || !c.settings.with(|s| s.safety_off)
@@ -255,9 +255,9 @@ fn Providers() -> impl IntoView {
                         "Gemini content filter"
                     </label>
                     <p class="hint">{move || if c.settings.with(|s| s.safety_off) {
-                        "Off: Gemini's safety categories are set to BLOCK_NONE (18+). Google's own policies still apply."
+                        "Off (18+). Google's own policies still apply."
                     } else {
-                        "On: Gemini blocks answers it considers harmful (Google's default)."
+                        "On: Google's default."
                     }}</p>
                 </div>
             }
@@ -329,7 +329,7 @@ fn Device() -> impl IntoView {
     let c = ctx();
     let confirm = RwSignal::new(None::<String>);
     view! {
-        <p class="hint">"These models run on this device: no key, no limits, works offline. Bigger models answer better but need more memory and are slower."</p>
+        <p class="hint">"Bigger models answer better but are slower and need more memory."</p>
         <div class="prov-list">
             <For each=move || c.device.get() key=|m| (m.key.clone(), m.downloaded, m.vision_downloaded) let(m)>
                 {
@@ -428,9 +428,9 @@ fn Device() -> impl IntoView {
             </For>
         </div>
         <p class="hint">{if cfg!(feature = "web") {
-            "Downloads come from Hugging Face and can continue after a break. In the Edge version the AI runs inside the browser, so it is slower than in the app: Qwen 2.5 0.5B is a good start."
+            "Start with Qwen 2.5 0.5B: in Edge the AI is slower than in the app. Downloads come from Hugging Face."
         } else {
-            "Downloads come from Hugging Face and can continue after a break. On phones, Qwen 2.5 1.5B or Qwen 3.5 0.8B is a good start."
+            "On a phone, start with Qwen 3.5 0.8B. Downloads come from Hugging Face."
         }}</p>
     }
 }
@@ -490,7 +490,7 @@ fn Instructions() -> impl IntoView {
     };
     view! {
         <h3 class="sub-title">"Your instructions"</h3>
-        <p class="hint">"Short rules talkdude follows in normal chats when they are switched on, like \"Always answer in Indonesian\" or \"Explain like I'm new to this\". Switch them on or off here or in Tools under the message box."</p>
+        <p class="hint">"Rules for normal chats, like \"Always answer in Indonesian\". You can also switch them in Tools."</p>
         <div class="ins-list">
             {move || c.settings.with(|s| s.instructions.clone()).into_iter().map(|ins| {
                 let (id1, id2) = (ins.id.clone(), ins.id.clone());
@@ -542,9 +542,9 @@ fn Memory() -> impl IntoView {
                     on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.learning = on); c.save_settings(); } />
                 "Learn about me from chats and use what it learned"
             </label>
-            <p class="hint">"In normal chats you can also say \"save to memory: …\", \"simpan ke memori …\", \"remember that …\" or \"lupakan …\" (\"save to memory\" also works with characters). Memory stays on this device."</p>
+            <p class="hint">"You can also say \"save to memory: …\" or \"forget …\" in a chat (\"simpan ke memori …\", \"lupakan …\"). Memory stays on this device."</p>
             <div class="add-row">
-                <input type="text" placeholder="Add something talkdude should know" prop:value=move || new_note.get()
+                <input type="text" placeholder="Add a note" prop:value=move || new_note.get()
                     on:input=move |ev| new_note.set(event_target_value(&ev))
                     on:keydown=move |ev: leptos::ev::KeyboardEvent| if ev.key() == "Enter" {
                         let t = new_note.get_untracked();
@@ -596,7 +596,7 @@ fn Voice() -> impl IntoView {
     view! {
         <div class="form">
             <h3 class="form-head">"Speaking to talkdude"</h3>
-            <p class="hint">"Tap the mic in the message box to speak instead of typing, or the wave button for a hands-free voice chat. Your voice is turned into text on this device with Whisper; only the text goes to the AI."</p>
+            <p class="hint">"Your voice is turned into text on this device with Whisper. Only the text goes to the AI."</p>
             <div class="prov-list">
                 <For each=move || c.stt.get() key=|m| (m.key.clone(), m.downloaded) let(m)>
                     {
@@ -688,7 +688,7 @@ fn Voice() -> impl IntoView {
                 <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice-en".into(), "Hi! This is how talkdude sounds in English.")>{icons::speaker()}<span>"Test English"</span></button>
                 <button class="btn" on:click=move |_| crate::speech::speak(c, "test-voice-id".into(), "Halo! Begini suara talkdude dalam bahasa Indonesia.")>{icons::speaker()}<span>"Test Indonesian"</span></button>
             </div>
-            <p class="hint">"Answers are read with your device's own voices. Tap the speaker under an answer to read it aloud; tap again to stop."</p>
+            <p class="hint">"Uses your device's own voices. The speaker under an answer reads just that one."</p>
         </div>
     }
 }
@@ -700,9 +700,9 @@ fn Data() -> impl IntoView {
     view! {
         <div class="form">
             <p class="hint">{if cfg!(feature = "web") {
-                "Everything stays on this computer, in talkdude's own database inside Edge's private storage."
+                "Everything is stored on this computer, in Edge's private storage."
             } else {
-                "Everything stays on this device: chats in the app's database, keys in the app's own key store (Windows Credential Manager, macOS Keychain, or the app's private storage)."
+                "Everything is stored on this device."
             }}</p>
             <div class="form-actions">
                 <button class="btn-primary" on:click=move |_| {
@@ -736,7 +736,7 @@ fn Data() -> impl IntoView {
                     } />
                 </label>
             </div>
-            <p class="hint">"A backup has your chats, memory, characters and settings, but never your API keys. Restoring keeps chats that are newer on this device. Backups from talkdude 1 work too."</p>
+            <p class="hint">"A backup has your chats, memory, characters and settings, not your API keys. Restoring keeps chats that are newer on this device."</p>
             <div class="form-actions">
                 <button class="btn" on:click=move |_| {
                     c.settings.update(|s| s.imported_v1 = false);
@@ -767,7 +767,7 @@ fn Data() -> impl IntoView {
                 </Show>
             </div>
             <p class="hint">{concat!("talkdude ", env!("CARGO_PKG_VERSION"), " · GPL-3.0 · github.com/Ariastiadi/talkdude")}</p>
-            <p class="hint">"An honest, laid-back AI chat companion. Based on Lumi AI (MIT) by Looper."</p>
+            <p class="hint">"Based on Lumi AI (MIT) by Looper."</p>
         </div>
     }
 }

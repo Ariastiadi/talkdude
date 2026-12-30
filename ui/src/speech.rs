@@ -65,10 +65,9 @@ pub fn speak(c: Ctx, id: String, markdown: &str) {
             let ev = ev.as_string().unwrap_or_default();
             // Only this reading's pieces count (stopping the previous one reports "stopped" too).
             let mine = uid.starts_with(&format!("{want}#"));
-            if mine && ((uid == done_id && ev == "done") || ev == "error" || ev == "stopped") {
-                if speaking.get_untracked().as_deref() == Some(want.as_str()) {
-                    speaking.set(None);
-                }
+            let over = (uid == done_id && ev == "done") || ev == "error" || ev == "stopped";
+            if mine && over && speaking.get_untracked().as_deref() == Some(want.as_str()) {
+                speaking.set(None);
             }
         });
         if let Some(w) = web_sys::window() {

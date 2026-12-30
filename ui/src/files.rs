@@ -1,6 +1,7 @@
 //! Attachments: pictures are made smaller on the device; documents are read by
 //! the Rust side of the app (PDF, Word, text, code).
 
+use futures_util::future::{select, Either};
 use leptos::prelude::*;
 use base64::Engine as _;
 use leptos::task::spawn_local;
@@ -129,7 +130,20 @@ fn send_to_gemini(c: Ctx, f: web_sys::File, name: String, mime: String, provider
                 }
             };
             let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-            match bridge::gemini_upload_chunk(&id, offset as u64, &b64, last).await {
+            // Stop works at once, not only between two pieces.
+            let sent = {
+                let send = std::pin::pin!(bridge::gemini_upload_chunk(&id, offset as u64, &b64, last));
+                let removed = std::pin::pin!(async {
+                    while still_wanted(c, &tag) {
+                        crate::mic::sleep(200).await;
+                    }
+                });
+                match select(send, removed).await {
+                    Either::Left((r, _)) => r,
+                    Either::Right(_) => continue,
+                }
+            };
+            match sent {
                 Ok(Some(img)) => return finish(c, &tag, Ok(Attachment::Picture(name.clone(), img))),
                 Ok(None) if !last => {
                     offset = end;
