@@ -221,3 +221,29 @@ mod tests {
         assert!(h.contains(r#"<a href="https://example.com/cat.png">cat</a>"#));
     }
 }
+
+#[cfg(test)]
+mod fuzz {
+    /// Odd text (any language, broken code blocks, emoji) never makes the renderer panic:
+    /// on the screen a panic would stop the whole app.
+    #[test]
+    fn odd_text_never_panics() {
+        let pieces = [
+            "```", "```rust\n", "```py\n", "```js\n", "```json\n", "```sql\n", "```bash\n", "```c\n", "```html\n", "\n", " ", "é", "日本語", "🙂👍🏽", "\"", "'", "`",
+            "/*", "*/", "//", "#", "<!--", "-->", "\\", "$", "$$", "\\(", "\\)", "[", "](", ")", "*", "**", "_", "|", "---", "- ", "1. ", "> ", "<b>", "&amp;", "0x1F", "1e9",
+            "fn", "let", "\"\"\"", "r#\"", "\t", "\r\n", "ä\u{0301}", "\u{200d}", "\u{feff}", "=>", "::", "@", "%",
+        ];
+        let mut seed: u64 = 0x9e3779b97f4a7c15;
+        for _ in 0..4000 {
+            let mut s = String::new();
+            let n = (seed % 40) as usize + 1;
+            for _ in 0..n {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                s.push_str(pieces[(seed % pieces.len() as u64) as usize]);
+            }
+            let _ = super::render(&s);
+        }
+    }
+}

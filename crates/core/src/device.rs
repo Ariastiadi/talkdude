@@ -135,12 +135,17 @@ pub fn fit_messages(system: &str, turns: &[(bool, String)], ctx: u32, max_out: u
             _ => msgs.push(LocalMessage { role: role.into(), content: text.into() }),
         }
     }
+    // When the chat no longer fits, drop old turns down to about two thirds, not just
+    // enough: the start then stays the same for the next answers, which lets the engine
+    // reuse what it already read.
+    let total: usize = system.chars().count() + msgs.iter().map(|m| m.content.chars().count() + 16).sum::<usize>();
+    let limit = if total > budget { budget * 2 / 3 } else { budget };
     let mut used = system.chars().count();
     let mut kept: Vec<LocalMessage> = Vec::new();
     for (i, m) in msgs.iter().enumerate().rev() {
         let len = m.content.chars().count();
         used += len + 16;
-        if used > budget && !kept.is_empty() {
+        if used > limit && !kept.is_empty() {
             break;
         }
         if i == msgs.len() - 1 && used > budget {
