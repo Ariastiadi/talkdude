@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 use leptos::task::spawn_local;
 
 use talkdude_core::characters::{Character, Persona};
@@ -911,34 +912,68 @@ impl Ctx {
         self.live.set(Some(Live { conversation_id: cid.clone(), run, ..Default::default() }));
         let live = self.live;
         let me = self;
-        let result = bridge::chat(&cid, &options, &now_text(), move |ev| {
-            if let StreamEvent::Memory(m) = &ev {
-                me.notify(m.clone());
-            }
-            live.update(|l| {
-                let Some(l) = l.as_mut().filter(|l| l.run == run) else { return };
-                match ev {
-                    StreamEvent::Text(t) => {
-                        l.status = None;
-                        l.text.push_str(&t)
-                    }
-                    StreamEvent::Thinking(t) => {
-                        l.status = None;
-                        l.thinking.push_str(&t)
-                    }
-                    StreamEvent::Status(s) => l.status = Some(s),
-                    StreamEvent::Notice(n) => l.notice = Some(n),
-                    StreamEvent::Error(e) => l.error = Some(e),
-                    StreamEvent::Sources(s) => l.sources = s,
-                    StreamEvent::Image(i) => {
-                        l.status = None;
-                        l.images.push(i)
-                    }
-                    StreamEvent::Memory(_) | StreamEvent::Usage(_) | StreamEvent::Done => {}
+        // Tokens arrive one by one; the screen is redrawn a few times a second at most,
+        // so slow phones keep up with fast models.
+        let pending: std::rc::Rc<std::cell::RefCell<Vec<StreamEvent>>> = Default::default();
+        let scheduled = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flush = {
+            let pending = pending.clone();
+            let scheduled = scheduled.clone();
+            move || {
+                scheduled.set(false);
+                let evs: Vec<StreamEvent> = pending.borrow_mut().drain(..).collect();
+                if evs.is_empty() {
+                    return;
                 }
-            });
-        })
-        .await;
+                live.update(|l| {
+                    let Some(l) = l.as_mut().filter(|l| l.run == run) else { return };
+                    for ev in evs {
+                        match ev {
+                            StreamEvent::Text(t) => {
+                                l.status = None;
+                                l.text.push_str(&t)
+                            }
+                            StreamEvent::Thinking(t) => {
+                                l.status = None;
+                                l.thinking.push_str(&t)
+                            }
+                            StreamEvent::Status(s) => l.status = Some(s),
+                            StreamEvent::Notice(n) => l.notice = Some(n),
+                            StreamEvent::Error(e) => l.error = Some(e),
+                            StreamEvent::Sources(s) => l.sources = s,
+                            StreamEvent::Image(i) => {
+                                l.status = None;
+                                l.images.push(i)
+                            }
+                            StreamEvent::Memory(_) | StreamEvent::Usage(_) | StreamEvent::Done => {}
+                        }
+                    }
+                });
+            }
+        };
+        let on_event = {
+            let pending = pending.clone();
+            let flush = flush.clone();
+            move |ev: StreamEvent| {
+                if let StreamEvent::Memory(m) = &ev {
+                    me.notify(m.clone());
+                }
+                let first_text = matches!(ev, StreamEvent::Text(_) | StreamEvent::Thinking(_)) && live.with_untracked(|l| l.as_ref().map(|l| l.text.is_empty() && l.thinking.is_empty()).unwrap_or(false)) && pending.borrow().is_empty();
+                pending.borrow_mut().push(ev);
+                if first_text {
+                    flush(); // the first words show at once
+                } else if !scheduled.get() {
+                    scheduled.set(true);
+                    let f = flush.clone();
+                    let cb = wasm_bindgen::closure::Closure::once_into_js(move || f());
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 90);
+                    }
+                }
+            }
+        };
+        let result = bridge::chat(&cid, &options, &now_text(), on_event).await;
+        flush();
         let still_here = self.current.get_untracked().as_deref() == Some(cid.as_str());
         match result {
             Ok(Some(m)) => {

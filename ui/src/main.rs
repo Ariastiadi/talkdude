@@ -776,7 +776,9 @@ fn Chat() -> impl IntoView {
         if let Some(el) = scroller.get_untracked() {
             let near = el.scroll_height() - el.scroll_top() - el.client_height() < 160;
             if near || c.live.with_untracked(|l| l.as_ref().map(|l| l.text.is_empty()).unwrap_or(true)) {
-                el.set_scroll_top(el.scroll_height());
+                // After the new messages are laid out (twice: messages off screen only get
+                // their real height once they come into view).
+                to_bottom_later(el, 2);
             }
         }
     });
@@ -794,6 +796,44 @@ fn Chat() -> impl IntoView {
         let lower = href.to_ascii_lowercase();
         if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:") {
             spawn_local(async move { bridge::open_url(&href).await });
+        }
+    };
+
+    // Long chats start with the newest messages; earlier ones come on request.
+    let shown = RwSignal::new(PAGE);
+    Effect::new(move |_| {
+        let _ = c.current.get();
+        shown.set(PAGE);
+    });
+    let visible = Memo::new(move |_| {
+        let hidden = c.replacing.get();
+        c.messages.with(|all| all.iter().filter(|m| Some(&m.id) != hidden.as_ref()).cloned().collect::<Vec<Message>>())
+    });
+    let hidden_count = move || visible.with(|v| v.len()).saturating_sub(shown.get());
+    let rows = Memo::new(move |_| {
+        let ms = visible.get();
+        let n = ms.len();
+        let from = n.saturating_sub(shown.get());
+        let last_user = ms.iter().rposition(|m| m.role == Role::User);
+        ms.into_iter()
+            .enumerate()
+            .skip(from)
+            .map(|(i, m)| {
+                let last = i + 1 == n && m.role == Role::Model;
+                let lu = Some(i) == last_user;
+                (row_key(&m, last, lu), m, last, lu)
+            })
+            .collect::<Vec<_>>()
+    });
+    let show_earlier = move || {
+        // Keep the view where it is while older messages appear above.
+        let before = scroller.get_untracked().map(|el| el.scroll_height() - el.scroll_top());
+        shown.update(|n| *n += PAGE);
+        if let (Some(el), Some(b)) = (scroller.get_untracked(), before) {
+            let cb = wasm_bindgen::closure::Closure::once_into_js(move || el.set_scroll_top(el.scroll_height() - b));
+            if let Some(w) = web_sys::window() {
+                let _ = w.request_animation_frame(cb.unchecked_ref());
+            }
         }
     };
 
@@ -836,21 +876,48 @@ fn Chat() -> impl IntoView {
                 <Show when=move || c.messages.with(|m| m.is_empty()) && !c.busy_here()>
                     <Welcome />
                 </Show>
-                {move || {
-                    let hidden = c.replacing.get();
-                    let ms: Vec<Message> = c.messages.get().into_iter().filter(|m| Some(&m.id) != hidden.as_ref()).collect();
-                    let n = ms.len();
-                    let last_user = ms.iter().rposition(|m| m.role == Role::User);
-                    ms.into_iter().enumerate().map(|(i, m)| {
-                        let last = i + 1 == n && m.role == Role::Model;
-                        let lu = Some(i) == last_user;
-                        view! { <Bubble m=m last=last last_user=lu /> }
-                    }).collect_view()
-                }}
+                <Show when=move || hidden_count() != 0>
+                    <button class="btn earlier-btn" on:click=move |_| show_earlier()>
+                        {move || format!("Show earlier messages ({})", hidden_count())}
+                    </button>
+                </Show>
+                // Keyed: a message is drawn again only when it changed.
+                <For each=move || rows.get() key=|r| r.0.clone() let((_, m, last, lu))>
+                    <Bubble m=m last=last last_user=lu />
+                </For>
                 {live_view}
             </div>
         </div>
     }
+}
+
+/// Scrolls to the newest message on the next frame(s).
+fn to_bottom_later(el: web_sys::HtmlDivElement, frames: u32) {
+    let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+        el.set_scroll_top(el.scroll_height());
+        if frames > 1 {
+            to_bottom_later(el, frames - 1);
+        }
+    });
+    if let Some(w) = web_sys::window() {
+        let _ = w.request_animation_frame(cb.unchecked_ref());
+    }
+}
+
+/// How many messages a chat shows at first (and adds with "Show earlier").
+const PAGE: usize = 40;
+
+/// Changes when anything shown in a message changes.
+fn row_key(m: &Message, last: bool, last_user: bool) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in m.text.bytes().chain(m.thinking.bytes()).chain(m.error.as_deref().unwrap_or("").bytes()) {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!(
+        "{}|{h:x}|{}|{}|{}|{}|{}|{}|{}|{}",
+        m.id, m.text.len(), m.variant, m.variants.len(), m.branch_index, m.branch_count, m.images.len(), last, last_user
+    )
 }
 
 #[component]
@@ -938,8 +1005,18 @@ fn Composer() -> impl IntoView {
     let area: NodeRef<html::Textarea> = NodeRef::new();
     let picker: NodeRef<html::Input> = NodeRef::new();
 
+    // Grow with the text (up to a limit). Measuring forces a layout, so it only
+    // happens when the box may need another size, not on every key.
+    let last_len = StoredValue::new(0usize);
     let resize = move || {
         if let Some(el) = area.get_untracked() {
+            let len = el.value().len();
+            let shrank = len < last_len.get_value();
+            last_len.set_value(len);
+            let grows = el.scroll_height() > el.client_height() && el.client_height() < 220;
+            if !shrank && !grows {
+                return;
+            }
             let style = el.unchecked_ref::<web_sys::HtmlElement>().style();
             let _ = style.set_property("height", "auto");
             let h = el.scroll_height().min(220);
