@@ -2,10 +2,12 @@ package io.github.ariastiadi.talkdude
 
 import android.graphics.Color
 import android.os.Bundle
+import android.system.Os
 import android.view.View
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -21,6 +23,10 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    // Rust sets the page's security policy and needs to know the WebView's age (see lib.rs).
+    Regex("Chrome/(\\d+)").find(WebSettings.getDefaultUserAgent(this))?.let {
+      Os.setenv("TALKDUDE_WEBVIEW", it.groupValues[1], true)
+    }
     super.onCreate(savedInstanceState)
 
     // Inset the content away from system bars and display cutouts while
