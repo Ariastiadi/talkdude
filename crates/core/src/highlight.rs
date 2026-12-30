@@ -104,16 +104,15 @@ pub fn highlight(lang_name: &str, code: &str) -> String {
     while i < code.len() {
         let rest = &code[i..];
         // Comments.
-        if let Some(c) = l.line_comment.iter().find(|c| rest.starts_with(**c)) {
-            let _ = c;
+        if l.line_comment.iter().any(|c| rest.starts_with(*c)) {
             let end = rest.find('\n').unwrap_or(rest.len());
             span("hl-c", &rest[..end], &mut out);
             i += end;
             continue;
         }
         if let Some((open, close)) = l.block_comment {
-            if rest.starts_with(open) {
-                let end = rest[open.len()..].find(close).map(|p| p + open.len() + close.len()).unwrap_or(rest.len());
+            if let Some(body) = rest.strip_prefix(open) {
+                let end = body.find(close).map(|p| p + open.len() + close.len()).unwrap_or(rest.len());
                 span("hl-c", &rest[..end], &mut out);
                 i += end;
                 continue;
