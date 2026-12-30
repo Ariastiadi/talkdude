@@ -825,6 +825,13 @@ async function run(viewport) {
   await page.tap(".earlier-btn");
   await page.waitForFunction(() => document.querySelectorAll(".msg").length === 80);
   check("earlier messages on request", true);
+  await page.click(".menu-btn");
+  await page.click(".side-link >> text=Characters");
+  await page.click(".char-card >> text=Sora");
+  await page.click(".sheet-actions >> text=Chat");
+  await page.waitForSelector(".title-name");
+  const name = await page.$eval(".title-name", (e) => [e.textContent, e.offsetWidth, e.scrollWidth, innerWidth]);
+  check("character's name fits in the top bar", name[0] === "Sora" && name[1] > 20 && name[2] <= name[1] + 1, JSON.stringify(name));
   check("no errors on a touch phone", errors.length === 0, errors.join(" | "));
   await page.close();
 }
