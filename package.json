@@ -2,7 +2,7 @@
   "name": "talkdude",
   "version": "2.0.7",
   "private": true,
-  "description": "talkdude - multi-provider AI chat companion (Gemini, Claude, OpenAI, Groq, ...) for Android, Windows, Linux and macOS, written in Rust",
+  "description": "AI chat for Android, Windows, Linux and macOS, on-device or with your own API key",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
