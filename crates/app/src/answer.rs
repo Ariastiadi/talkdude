@@ -1,6 +1,7 @@
 //! Writing an answer: memory commands, web search, the system prompt, then the
 //! model (a cloud provider or the on-device engine). Saves the reply itself.
 
+use futures_util::StreamExt;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -352,9 +353,11 @@ impl<H: Host> App<H> {
         let web_work = async {
             if !links.is_empty() {
                 send(StreamEvent::Status("Reading the link…".into()));
-                for url in &links {
-                    if let Some((title, text)) = net::page_text(&client, url, budget.page).await {
-                        sources.push(Source { url: url.clone(), title: title.clone() });
+                let mut pages = open_pages(&client, &links, links.len(), budget.page);
+                while let Some((i, page)) = pages.next().await {
+                    if let Some((title, text)) = page {
+                        let url = &links[i];
+                        sources.push(Source { url: url.clone(), title });
                         web_blocks.push(format!("[{}] Opened link: {url}\n{text}", sources.len()));
                     }
                 }
@@ -632,6 +635,15 @@ pub fn files_for(messages: &[Message], gemini_provider: Option<&str>, now: i64) 
 }
 
 /// The app's own web search: opens the best pages and lists the rest.
+/// Reads web pages, `at_once` at a time, and gives them back in the order asked for.
+fn open_pages<'a>(client: &'a reqwest::Client, urls: &'a [String], at_once: usize, max_chars: usize) -> impl futures_util::Stream<Item = (usize, Option<(String, String)>)> + Unpin + 'a {
+    Box::pin(
+        futures_util::stream::iter(urls.iter().enumerate())
+            .map(move |(i, url)| async move { (i, net::page_text(client, url, max_chars).await) })
+            .buffered(at_once.max(1)),
+    )
+}
+
 async fn search_web(
     client: &reqwest::Client,
     user_text: &str,
@@ -647,19 +659,22 @@ async fn search_web(
         web_blocks.push(format!("[Web search for \"{q}\" found nothing or the search pages could not be reached.]"));
         return web_blocks;
     }
-    let mut opened = 0;
-    for h in hits.iter().take(6) {
-        if opened >= budget.open_pages {
-            break;
-        }
-        if sources.iter().any(|s| s.url == h.url) {
-            continue;
-        }
-        send(StreamEvent::Status(format!("Reading {}…", short(&h.title, 40))));
-        if let Some((_, text)) = net::page_text(client, &h.url, budget.page).await {
-            sources.push(Source { url: h.url.clone(), title: h.title.clone() });
-            web_blocks.push(format!("[{}] {} — {}\n{text}", sources.len(), h.title, h.url));
-            opened += 1;
+    let best: Vec<&web::Hit> = hits.iter().filter(|h| !sources.iter().any(|s| s.url == h.url)).take(6).collect();
+    let urls: Vec<String> = best.iter().map(|h| h.url.clone()).collect();
+    if budget.open_pages > 0 && !best.is_empty() {
+        send(StreamEvent::Status(format!("Reading {}…", short(&best[0].title, 40))));
+        let mut opened = 0;
+        let mut pages = open_pages(client, &urls, budget.open_pages, budget.page);
+        while let Some((i, page)) = pages.next().await {
+            if let Some((_, text)) = page {
+                let h = best[i];
+                sources.push(Source { url: h.url.clone(), title: h.title.clone() });
+                web_blocks.push(format!("[{}] {} — {}\n{text}", sources.len(), h.title, h.url));
+                opened += 1;
+                if opened >= budget.open_pages {
+                    break;
+                }
+            }
         }
     }
     // Snippets of the rest, numbered after the opened pages.

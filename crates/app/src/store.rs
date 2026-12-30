@@ -229,7 +229,7 @@ impl Store {
             "INSERT INTO conversations (id, title, model, created, updated, character_id, pinned, archived, memories, tools)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![c.id, c.title, c.model, c.created, c.updated, c.character_id, c.pinned as i64, c.archived as i64, json(&c.memories),
-                    c.tools.as_ref().map(|t| json(t))],
+                    c.tools.as_ref().map(json)],
         )?;
         Ok(())
     }
@@ -488,12 +488,6 @@ impl Store {
 
     pub fn set_branch(&self, id: &str, branch: &str, index: usize) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE messages SET branch = ?2, branch_index = ?3 WHERE id = ?1", params![id, branch, index as i64])?;
-        Ok(())
-    }
-
-    /// Changes a message's text (edit).
-    pub fn set_message_text(&self, id: &str, text: &str) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE messages SET text = ?2 WHERE id = ?1", params![id, text])?;
         Ok(())
     }
 

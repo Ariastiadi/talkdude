@@ -52,6 +52,8 @@ struct Upload {
     name: String,
     mime: String,
     size: u64,
+    /// Gone when the upload is stopped, which ends the piece being sent.
+    alive: watch::Sender<()>,
 }
 
 /// Biggest file Gemini keeps (Files API).
@@ -391,11 +393,6 @@ impl<H: Host> App<H> {
         })
     }
 
-    /// Removes a message and everything after it.
-    pub fn messages_truncate(&self, conversation_id: &str, message_id: &str) -> Result<(), String> {
-        self.with_store(|s| s.truncate_from(conversation_id, message_id))
-    }
-
     /// Shows another version of an answer.
     pub fn message_variant(&self, message_id: &str, index: usize) -> Result<Message, String> {
         self.with_store(|s| {
@@ -462,7 +459,7 @@ impl<H: Host> App<H> {
         }
         let url = net::upload_start(&self.client, &p.base_url, &key, name, mime, size).await?;
         let id = new_id();
-        let up = Upload { url, provider: p.id.clone(), name: name.chars().take(200).collect(), mime: mime.to_string(), size };
+        let up = Upload { url, provider: p.id.clone(), name: name.chars().take(200).collect(), mime: mime.to_string(), size, alive: watch::channel(()).0 };
         self.uploads.lock().map_err(err)?.insert(id.clone(), up);
         Ok(id)
     }
@@ -473,28 +470,25 @@ impl<H: Host> App<H> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data_b64.as_bytes())
             .map_err(|_| "The file couldn't be read.".to_string())?;
-        let (url, provider, name, mime, size) = {
+        let (url, provider, name, mime, size, mut alive) = {
             let ups = self.uploads.lock().map_err(err)?;
             let u = ups.get(upload_id).ok_or("This upload was stopped. Attach the file again.")?;
-            (u.url.clone(), u.provider.clone(), u.name.clone(), u.mime.clone(), u.size)
+            (u.url.clone(), u.provider.clone(), u.name.clone(), u.mime.clone(), u.size, u.alive.subscribe())
         };
-        let result = net::upload_chunk(&self.client, &url, offset, bytes, last).await;
-        let file = match result {
-            Ok(Some(f)) => f,
-            Ok(None) => return Ok(None),
-            Err(e) => {
-                if let Ok(mut ups) = self.uploads.lock() {
-                    ups.remove(upload_id);
-                }
-                return Err(e);
-            }
+        let send = async {
+            let Some(file) = net::upload_chunk(&self.client, &url, offset, bytes, last).await? else { return Ok(None) };
+            let p = self.with_store(|s| s.provider(&provider))?.ok_or("Provider not found.")?;
+            let key = self.host.secret(&p.id).unwrap_or_default();
+            net::wait_for_file(&self.client, &p.base_url, &key, file).await.map(Some)
         };
-        if let Ok(mut ups) = self.uploads.lock() {
-            ups.remove(upload_id);
+        let result: Result<Option<serde_json::Value>, String> = tokio::select! {
+            r = send => r,
+            _ = alive.changed() => return Err("This upload was stopped.".into()),
+        };
+        if !matches!(result, Ok(None)) {
+            self.gemini_upload_cancel(upload_id);
         }
-        let p = self.with_store(|s| s.provider(&provider))?.ok_or("Provider not found.")?;
-        let key = self.host.secret(&p.id).unwrap_or_default();
-        let file = net::wait_for_file(&self.client, &p.base_url, &key, file).await?;
+        let Some(file) = result? else { return Ok(None) };
         let uri = file["uri"].as_str().unwrap_or("").to_string();
         if uri.is_empty() {
             return Err("Gemini didn't keep the file. Try again.".into());
@@ -508,7 +502,7 @@ impl<H: Host> App<H> {
         }))
     }
 
-    /// Stops an upload that is no longer wanted.
+    /// Forgets an upload; a piece on its way is cut off.
     pub fn gemini_upload_cancel(&self, upload_id: &str) {
         if let Ok(mut ups) = self.uploads.lock() {
             ups.remove(upload_id);
@@ -725,5 +719,58 @@ impl<H: Host> App<H> {
             t.thinking_level = "high".into();
         }
         self.with_store(|s| s.set_tools(id, &t))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    struct TestHost;
+    impl Host for TestHost {
+        fn secret(&self, _: &str) -> Option<String> { Some("test".into()) }
+        fn set_secret(&self, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+        fn model_size(&self, _: &str) -> u64 { 0 }
+        fn spawn(&self, _: impl Future<Output = ()> + Send + 'static) {}
+        async fn save_file(&self, _: String, _: Vec<u8>, _: String) -> Result<String, String> { Err(String::new()) }
+        async fn run_device(&self, _: host::DeviceJob, _: watch::Receiver<bool>, _: host::Emit) {}
+        async fn run_js(&self, _: String) -> run::RunResult { unreachable!() }
+        async fn extract(&self, _: String, _: Vec<u8>) -> Result<talkdude_core::FileText, String> { Err(String::new()) }
+    }
+
+    /// The first request starts the upload; after that the server never answers.
+    fn silent_server() -> String {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let url = base.clone();
+        std::thread::spawn(move || {
+            let (mut first, _) = server.accept().unwrap();
+            let _ = first.read(&mut [0; 4096]);
+            let _ = write!(first, "HTTP/1.1 200 OK\r\nx-goog-upload-url: {url}/up\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            drop(first);
+            let silent = server.accept();
+            std::thread::sleep(Duration::from_secs(30));
+            drop(silent);
+        });
+        base
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_cuts_off_an_upload() {
+        let app = std::sync::Arc::new(App::new(Store::open_in_memory().unwrap(), TestHost));
+        let provider = Provider { id: "g".into(), kind: talkdude_core::ProviderKind::Gemini, name: "Gemini".into(), base_url: silent_server(), models: vec![], has_key: true };
+        app.with_store(|s| s.save_provider(&provider)).unwrap();
+        let id = app.gemini_upload_start("g", "a.mp4", "video/mp4", 100).await.unwrap();
+        let (app2, id2) = (app.clone(), id.clone());
+        let piece = tokio::spawn(async move { app2.gemini_upload_chunk(&id2, 0, "AAAA", false).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!piece.is_finished());
+        let t = Instant::now();
+        app.gemini_upload_cancel(&id);
+        assert!(piece.await.unwrap().is_err());
+        assert!(t.elapsed() < Duration::from_secs(2));
     }
 }

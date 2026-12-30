@@ -50,7 +50,7 @@ pub fn pcm_to_mel(n_mel: usize, samples: &[f32], filters: &[f32]) -> Vec<f32> {
     let hann: Vec<f32> = (0..N_FFT).map(|i| 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos())).collect();
     let pad = 100 * 30 / 2;
     let mut n_len = samples.len() / HOP;
-    if n_len % pad != 0 {
+    if !n_len.is_multiple_of(pad) {
         n_len = (n_len / pad + 1) * pad;
     }
     let n_len = n_len + pad;

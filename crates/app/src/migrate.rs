@@ -443,13 +443,12 @@ fn import_with(s: &Store, data: &Value, extras_only: bool, tools_only: bool) -> 
                 archived: c["archived"].as_bool() == Some(true),
                 memories: memories_of(c),
                 // The Tools this chat had in talkdude 1.
-                tools: Some(talkdude_core::ChatTools {
+                tools: ["searchEnabled", "thinkingEnabled", "codeExecutionEnabled", "thinkingLevel"].iter().any(|k| !c[*k].is_null()).then(|| talkdude_core::ChatTools {
                     web: c["searchEnabled"].as_bool().unwrap_or(false) || c["urlContextEnabled"].as_bool().unwrap_or(false),
                     think: c["thinkingEnabled"].as_bool().unwrap_or(false),
                     thinking_level: c["thinkingLevel"].as_str().filter(|l| ["low", "medium", "high"].contains(l)).unwrap_or("high").to_string(),
                     code_execution: c["codeExecutionEnabled"].as_bool().unwrap_or(false),
-                })
-                .filter(|_| ["searchEnabled", "thinkingEnabled", "codeExecutionEnabled", "thinkingLevel"].iter().any(|k| !c[*k].is_null())),
+                }),
             };
             s.insert_conversation(&conv)?;
             sum.conversations += 1;
