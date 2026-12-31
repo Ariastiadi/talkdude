@@ -172,11 +172,13 @@ pub struct GenOptions {
     pub web_search: bool,
     /// Gemini's content filter off (BLOCK_NONE). The provider's own rules still apply.
     pub safety_off: bool,
+    /// Only the chat, no extra settings: for models that refuse one of them.
+    pub plain: bool,
 }
 
 impl Default for GenOptions {
     fn default() -> Self {
-        GenOptions { think: true, thinking_level: "high".into(), code_execution: false, web_search: false, safety_off: false }
+        GenOptions { think: true, thinking_level: "high".into(), code_execution: false, web_search: false, safety_off: false, plain: false }
     }
 }
 

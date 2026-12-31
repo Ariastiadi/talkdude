@@ -6,6 +6,7 @@ pub mod device;
 pub mod highlight;
 pub mod markdown;
 pub mod memory;
+pub mod models;
 pub mod web;
 pub mod presets;
 pub mod prompt;

@@ -7,8 +7,8 @@ use futures_util::StreamExt;
 use tokio::sync::watch;
 
 use crate::protocol::{
-    build_request, friendly_http_error, has_images, is_image_rejection, without_images, Decoder, HttpRequest,
-    SseParser, IMAGE_SKIPPED,
+    build_request, error_in, friendly_http_error, has_images, is_image_rejection, refusal, shorten, system_into_chat, without_images,
+    Decoder, HttpRequest, Refusal, SseParser, IMAGE_SKIPPED,
 };
 use crate::types::{GenOptions, ProviderKind, StreamEvent, Turn};
 
@@ -94,21 +94,26 @@ fn take_utf8(buf: &mut Vec<u8>) -> String {
     s
 }
 
-/// How a request ended (for switching models when one hits its limit).
+/// How a request ended (for switching to another model).
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct Outcome {
-    /// The HTTP status when the provider refused the request.
-    pub refused: Option<u16>,
+    /// Why there is no answer.
+    pub refused: Option<Refusal>,
     /// Some answer text arrived.
     pub got_text: bool,
+    /// The provider asked to wait this many seconds.
+    pub retry_after: Option<u64>,
 }
 
 impl Outcome {
-    /// The model is out of quota or overloaded: another model may work.
-    pub fn hit_limit(&self) -> bool {
-        !self.got_text && matches!(self.refused, Some(429) | Some(503) | Some(529))
+    /// There is no answer, and the reason why another model may have one.
+    pub fn failed(&self) -> Option<Refusal> {
+        self.refused.filter(|_| !self.got_text)
     }
 }
+
+/// Free models can stand in a queue; after this long another one is quicker.
+const START_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// Streams one answer. Always ends with exactly one `StreamEvent::Done`.
 /// Setting `cancel` to true stops quietly (no error).
@@ -126,37 +131,86 @@ pub async fn stream_chat(
 ) -> Outcome {
     let mut outcome = Outcome::default();
     let mut turns: Vec<Turn> = turns.to_vec();
+    let mut system = system.to_string();
+    let mut opts = opts.clone();
     let mut retried_without_images = false;
+    let mut shortened = 0;
     loop {
         if *cancel.borrow() {
             break;
         }
-        let req = build_request(ep.kind, ep.base_url, ep.api_key, model, system, &turns, max_tokens, opts);
+        let req = build_request(ep.kind, ep.base_url, ep.api_key, model, &system, &turns, max_tokens, &opts);
         let sent = tokio::select! {
-            r = apply(client, &req, true).send() => Some(r),
+            r = timeout(START_TIMEOUT, apply(client, &req, true).send()) => Some(r),
             _ = cancel.wait_for(|c| *c) => None,
         };
         let resp = match sent {
             None => break,
-            Some(Ok(r)) => r,
-            Some(Err(_)) => {
+            Some(Ok(Ok(r))) => r,
+            Some(Ok(Err(_))) => {
+                outcome.refused = Some(Refusal::Unreachable);
                 emit(StreamEvent::Error(format!(
                     "Could not connect to {}. Check your internet connection or the Base URL.",
                     ep.name
                 )));
                 break;
             }
+            Some(Err(())) => {
+                outcome.refused = Some(Refusal::Busy);
+                emit(StreamEvent::Error(format!("{} took too long to start. Try again.", ep.name)));
+                break;
+            }
         };
-        let status = resp.status().as_u16();
-        if !resp.status().is_success() {
+        let mut status = resp.status().as_u16();
+        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        let retry_after: Option<u64> = header("retry-after").parse().ok();
+        // Some servers answer in one piece, or put an error in an "OK" reply.
+        let whole = resp.status().is_success() && header("content-type").contains("application/json");
+        if whole || !resp.status().is_success() {
             let body = resp.text().await.unwrap_or_default();
+            if whole {
+                match error_in(&body) {
+                    Some(code) => status = code,
+                    None => {
+                        let mut decoder = Decoder::new(ep.kind, ep.name);
+                        for ev in decoder.decode(&body).into_iter().chain(decoder.finish()) {
+                            emit(ev);
+                        }
+                        outcome.got_text = decoder.got_text();
+                        if !outcome.got_text {
+                            outcome.refused = Some(Refusal::Busy);
+                            emit(StreamEvent::Error(empty_answer(ep.name)));
+                        }
+                        break;
+                    }
+                }
+            }
+            let why = refusal(status, &body);
+            let lower = body.to_lowercase();
+            let says = |words: &[&str]| (status == 400 || status == 422) && words.iter().any(|w| lower.contains(w));
             if !retried_without_images && has_images(&turns) && is_image_rejection(status, &body) {
                 emit(StreamEvent::Notice(IMAGE_SKIPPED.to_string()));
                 turns = without_images(&turns);
                 retried_without_images = true;
                 continue;
             }
-            outcome.refused = Some(status);
+            if why == Refusal::TooLong && shortened < 4 && shorten(&system, &mut turns) {
+                if shortened == 0 {
+                    emit(StreamEvent::Notice(format!("This chat is too long for {model}, so its oldest part was left out.")));
+                }
+                shortened += 1;
+                continue;
+            }
+            if !system.is_empty() && says(&["system role", "developer instruction", "system instruction", "system message", "'system'", "\"system\""]) {
+                system_into_chat(&std::mem::take(&mut system), &mut turns);
+                continue;
+            }
+            if !opts.plain && says(&["thinking", "stream_options", "include_usage", "tool", "search", "code_execution", "code execution"]) {
+                opts.plain = true;
+                continue;
+            }
+            outcome.refused = Some(why);
+            outcome.retry_after = retry_after;
             emit(StreamEvent::Error(friendly_http_error(status, &body, ep.name)));
             break;
         }
@@ -165,13 +219,14 @@ pub async fn stream_chat(
         let mut parser = SseParser::new();
         let mut bytes = resp.bytes_stream();
         let mut pending: Vec<u8> = Vec::new();
-        let mut errored = false;
+        // Why it went wrong, once it did.
+        let mut errored: Option<Refusal> = None;
         let mut cancelled = false;
-        fn handle(payloads: Vec<String>, decoder: &mut Decoder, errored: &mut bool, emit: &mut impl FnMut(StreamEvent)) {
+        fn handle(payloads: Vec<String>, decoder: &mut Decoder, errored: &mut Option<Refusal>, emit: &mut impl FnMut(StreamEvent)) {
             for p in payloads {
                 for ev in decoder.decode(&p) {
                     if matches!(ev, StreamEvent::Error(_)) {
-                        *errored = true;
+                        *errored = Some(error_in(&p).map(|code| refusal(code, &p)).unwrap_or(Refusal::Other));
                     }
                     emit(ev);
                 }
@@ -185,13 +240,13 @@ pub async fn stream_chat(
             match next {
                 Err(_) => {
                     emit(StreamEvent::Error(format!("{} stopped responding. Try again.", ep.name)));
-                    errored = true;
+                    errored = Some(Refusal::Busy);
                     break;
                 }
                 Ok(None) => break,
                 Ok(Some(Err(_))) => {
                     emit(StreamEvent::Error(format!("The connection to {} was lost. Try again.", ep.name)));
-                    errored = true;
+                    errored = Some(Refusal::Busy);
                     break;
                 }
                 Ok(Some(Ok(chunk))) => {
@@ -215,17 +270,20 @@ pub async fn stream_chat(
                 emit(ev);
             }
             outcome.got_text = decoder.got_text();
-            if !errored && !decoder.got_text() {
-                emit(StreamEvent::Error(format!(
-                    "{} sent back an empty answer. Try again or pick another model.",
-                    ep.name
-                )));
+            if errored.is_none() && !decoder.got_text() {
+                errored = Some(Refusal::Busy);
+                emit(StreamEvent::Error(empty_answer(ep.name)));
             }
+            outcome.refused = errored;
         }
         break;
     }
     emit(StreamEvent::Done);
     outcome
+}
+
+fn empty_answer(name: &str) -> String {
+    format!("{name} sent back an empty answer. Try again or pick another model.")
 }
 
 /// Lists models (also proves the key and URL work).
@@ -532,6 +590,44 @@ mod tests {
         let reqs = h.await.unwrap();
         assert!(reqs[0].contains("image_url"));
         assert!(!reqs[1].contains("image_url"));
+    }
+
+    #[tokio::test]
+    async fn too_long_for_a_free_plan() {
+        let ok = vec!["data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"];
+        let too_large = "{\"error\":{\"message\":\"Request too large for model on tokens per minute (TPM): Limit 8000\",\"code\":\"rate_limit_exceeded\"}}";
+        let (base, h) = serve(vec![(413, "application/json", vec![too_large]), (413, "application/json", vec![too_large]), (200, "text/event-stream", ok)]).await;
+        let turns: Vec<Turn> = (0..21).map(|i| Turn { role: if i % 2 == 0 { Role::User } else { Role::Model }, text: format!("turn{i} {}", "word ".repeat(100)), images: vec![] }).collect();
+        let evs = run(&base, turns).await;
+        assert!(matches!(&evs[0], StreamEvent::Notice(m) if m.contains("too long")));
+        assert_eq!(evs[1..], [StreamEvent::Text("ok".into()), StreamEvent::Done]);
+        let reqs = h.await.unwrap();
+        assert!(reqs[2].len() < reqs[1].len() && reqs[1].len() < reqs[0].len());
+        assert!(reqs[2].contains("turn20"));
+    }
+
+    #[tokio::test]
+    async fn settings_a_model_refuses_are_left_out() {
+        let ok = vec!["data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"];
+        let (base, h) = serve(vec![
+            (400, "application/json", vec!["{\"error\":{\"message\":\"System role not supported\"}}"]),
+            (422, "application/json", vec!["{\"message\":\"extra fields: stream_options\"}"]),
+            (200, "text/event-stream", ok),
+        ]).await;
+        assert_eq!(run(&base, hello()).await, vec![StreamEvent::Text("ok".into()), StreamEvent::Done]);
+        let reqs = h.await.unwrap();
+        assert!(reqs[0].contains("\"role\":\"system\"") && !reqs[1].contains("\"role\":\"system\"") && reqs[1].contains("sys\\n"));
+        assert!(reqs[1].contains("stream_options") && !reqs[2].contains("stream_options"));
+    }
+
+    #[tokio::test]
+    async fn errors_and_answers_in_one_piece() {
+        let (base, _h) = serve(vec![(200, "application/json", vec!["{\"error\":{\"message\":\"Provider returned error\",\"code\":429}}"])]).await;
+        let (_tx, rx) = watch::channel(false);
+        let out = stream_chat(&client(), &ep(&base), "m", "", &hello(), None, &GenOptions::default(), rx, |_| {}).await;
+        assert_eq!(out.failed(), Some(Refusal::Limit { account: false }));
+        let (base, _h) = serve(vec![(200, "application/json", vec!["{\"choices\":[{\"message\":{\"content\":\"hi there\"}}]}"])]).await;
+        assert_eq!(run(&base, hello()).await, vec![StreamEvent::Text("hi there".into()), StreamEvent::Done]);
     }
 
     #[tokio::test]

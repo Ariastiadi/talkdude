@@ -46,7 +46,7 @@ pub fn is_gemini_media(img: &Image) -> bool {
 
 /// Gemini/Gemma models that stream their thinking when asked.
 pub fn gemini_thinks(model: &str) -> bool {
-    (model.starts_with("gemini-2.5") || model.starts_with("gemini-3") || model.starts_with("gemma-4"))
+    (model.starts_with("gemini-2.5") || model.starts_with("gemini-3") || model.starts_with("gemini-4") || model.starts_with("gemma-4"))
         && !model.contains("image")
         && !model.contains("tts")
 }
@@ -58,7 +58,7 @@ pub fn gemini_levels(model: &str) -> &'static [&'static str] {
     } else if model.starts_with("gemini-3") && model.contains("-pro") {
         // Gemini 3 Pro only takes low or high.
         &["low", "high"]
-    } else if model.starts_with("gemini-3") {
+    } else if model.starts_with("gemini-3") || model.starts_with("gemini-4") {
         &["low", "medium", "high"]
     } else {
         &[]
@@ -76,7 +76,7 @@ pub fn gemini_searches(model: &str) -> bool {
 }
 
 fn gemini_thinking(model: &str, opts: &GenOptions) -> Option<Value> {
-    if !gemini_thinks(model) {
+    if !gemini_thinks(model) || opts.plain {
         return None;
     }
     let levels = gemini_levels(model);
@@ -149,10 +149,10 @@ pub fn build_request(
             }
             let mut body = json!({ "contents": contents, "generationConfig": gen });
             let mut tools = Vec::new();
-            if opts.web_search && gemini_searches(model) {
+            if opts.web_search && gemini_searches(model) && !opts.plain {
                 tools.push(json!({ "googleSearch": {} }));
             }
-            if opts.code_execution && gemini_runs_code(model) {
+            if opts.code_execution && gemini_runs_code(model) && !opts.plain {
                 tools.push(json!({ "codeExecution": {} }));
             }
             if !tools.is_empty() {
@@ -219,8 +219,10 @@ pub fn build_request(
                 "model": model,
                 "messages": messages,
                 "stream": true,
-                "stream_options": { "include_usage": true },
             });
+            if !opts.plain {
+                body["stream_options"] = json!({ "include_usage": true });
+            }
             if let Some(m) = max_tokens {
                 body[token_limit_key(model)] = json!(m);
             }
@@ -324,11 +326,18 @@ pub fn parse_models(kind: ProviderKind, body: &str, free_only: bool) -> Vec<Stri
             .unwrap_or_default(),
         _ => j["data"]
             .as_array()
-            .map(|a| a.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    // OpenRouter also lists models that only make pictures; Groq marks retired ones.
+                    .filter(|m| m["architecture"]["output_modalities"].as_array().map(|o| o.iter().any(|x| x == "text")).unwrap_or(true))
+                    .filter(|m| m["active"].as_bool() != Some(false))
+                    .filter_map(|m| m["id"].as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default(),
     };
     if free_only {
-        ids.retain(|m| m.ends_with(":free"));
+        ids.retain(|m| crate::models::is_free_id(m));
     }
     ids.sort();
     ids.dedup();
@@ -474,7 +483,7 @@ impl Decoder {
                     out.push(StreamEvent::Error(format!("{}: {msg}", self.provider_name)));
                     return out;
                 }
-                if let Some(delta) = j["choices"].get(0).map(|c| &c["delta"]) {
+                if let Some(delta) = j["choices"].get(0).map(|c| c.get("delta").unwrap_or(&c["message"])) {
                     let reasoning = delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str());
                     if let Some(r) = reasoning.filter(|r| !r.is_empty()) {
                         out.push(StreamEvent::Thinking(r.to_string()));
@@ -591,28 +600,121 @@ impl SseParser {
     }
 }
 
+/// Why a provider turned a request down, and so what may still work.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Refusal {
+    /// Out of messages for this model, or (`account`) for every model of this key.
+    Limit { account: bool },
+    /// Overloaded or broken right now.
+    Busy,
+    /// The model is retired, or not for this key.
+    Gone,
+    /// The chat is longer than the model (or the free plan) takes.
+    TooLong,
+    /// The key or the region isn't accepted: only another provider can help.
+    Key,
+    /// No connection to this provider.
+    Unreachable,
+    /// Something in the request; another model may not mind.
+    Other,
+}
+
+pub fn refusal(status: u16, body: &str) -> Refusal {
+    let b = body.to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| b.contains(w));
+    if status == 401
+        || any(&["user location is not supported", "organization has been restricted", "has not been used in project", "service_disabled", "reported as leaked", "api key not valid", "invalid api key", "api_key_invalid", "incorrect api key"])
+    {
+        Refusal::Key
+    } else if status == 402 || any(&["free-models-per", "insufficient balance", "key limit exceeded"]) {
+        Refusal::Limit { account: true }
+    } else if status == 413 || (status != 429 && any(&["context length", "context_length", "maximum context", "request too large", "too many tokens", "reduce the length", "input token count", "prompt is too long"])) {
+        Refusal::TooLong
+    } else if status == 429 {
+        Refusal::Limit { account: false }
+    } else if status == 404 || status == 403 || any(&["decommissioned", "model_not_found", "not a valid model", "unknown model", "no longer available", "period has ended", "model does not exist"]) {
+        Refusal::Gone
+    } else if status == 408 || status == 498 || status >= 500 || any(&["provider returned error", "overloaded"]) {
+        Refusal::Busy
+    } else {
+        Refusal::Other
+    }
+}
+
+/// The error inside a reply that came with "200 OK" (OpenRouter does this), as status and text.
+pub fn error_in(payload: &str) -> Option<u16> {
+    let j: Value = serde_json::from_str(payload).ok()?;
+    let e = j.get("error").filter(|e| !e.is_null())?;
+    let code = e["code"].as_u64().or_else(|| e["code"].as_str().and_then(|c| c.parse().ok())).or_else(|| e["status"].as_u64());
+    Some(code.filter(|c| (400..600).contains(c)).unwrap_or(500) as u16)
+}
+
 /// A clear message for an HTTP error from a provider.
 pub fn friendly_http_error(status: u16, body: &str, provider_name: &str) -> String {
     let detail = serde_json::from_str::<Value>(body)
         .ok()
+        .map(|j| if j.is_array() { j[0].clone() } else { j })
         .and_then(|j| {
             let e = j.get("error").cloned().unwrap_or(Value::Null);
-            e.as_str()
-                .map(String::from)
-                .or_else(|| e["message"].as_str().map(String::from))
-                .or_else(|| j["message"].as_str().map(String::from))
+            // OpenRouter passes on what the company behind the model said.
+            let raw = e["metadata"]["raw"].as_str().filter(|r| !r.trim_start().starts_with(['{', '<']));
+            raw.or_else(|| e.as_str())
+                .or_else(|| e["message"].as_str())
+                .or_else(|| j["message"].as_str())
+                .map(|s| s.chars().take(300).collect::<String>())
         })
-        .unwrap_or_else(|| body.chars().take(200).collect());
-    match status {
-        400 if detail.to_lowercase().contains("api key") => {
-            format!("{provider_name}: invalid API key. Check it in Settings.")
+        .unwrap_or_else(|| if body.trim_start().starts_with('<') { String::new() } else { body.chars().take(200).collect() });
+    let lower = body.to_lowercase();
+    if lower.contains("data policy") {
+        return format!("{provider_name}: your privacy settings there block free models. Allow them at https://openrouter.ai/settings/privacy and try again.");
+    }
+    if lower.contains("user location is not supported") {
+        return format!("{provider_name} doesn't work in your country. Pick another AI.");
+    }
+    if lower.contains("free-models-per-day") {
+        return format!("{provider_name}: today's free messages are used up. New ones come at 00:00 UTC.");
+    }
+    match refusal(status, body) {
+        Refusal::Key if status == 401 || status == 400 => format!("{provider_name}: invalid API key. Check it in Settings."),
+        Refusal::Limit { .. } if status == 402 => format!("{provider_name}: no credit left. {detail}"),
+        Refusal::Limit { .. } => format!("{provider_name}: rate limit reached. Try again in a moment."),
+        Refusal::TooLong => format!("{provider_name}: this message is too long for the model. {detail}"),
+        Refusal::Gone if status == 403 => format!("{provider_name}: access denied. {detail}"),
+        Refusal::Gone => format!("{provider_name}: model not found. {detail}"),
+        Refusal::Busy if status >= 500 => format!("{provider_name} is having problems ({status}). Try again."),
+        _ => format!("{provider_name}: request failed ({status}). {detail}"),
+    }
+    .trim_end()
+    .to_string()
+}
+
+/// A shorter chat for a model that found it too long: the oldest turns go first, then the
+/// start of the last message. False when there is nothing left to leave out.
+pub fn shorten(system: &str, turns: &mut Vec<Turn>) -> bool {
+    let costs: Vec<usize> = turns.iter().map(|t| t.text.chars().count() + 16).collect();
+    let total = system.chars().count() + costs.iter().sum::<usize>();
+    let drop = crate::device::turns_to_drop(system.chars().count(), &costs, total * 11 / 20);
+    if drop > 0 {
+        turns.drain(..drop);
+        while turns.len() > 1 && turns[0].role == Role::Model {
+            turns.remove(0);
         }
-        401 => format!("{provider_name}: invalid API key. Check it in Settings."),
-        403 => format!("{provider_name}: access denied. {detail}").trim_end().to_string(),
-        404 => format!("{provider_name}: model not found. {detail}").trim_end().to_string(),
-        429 => format!("{provider_name}: rate limit reached. Try again in a moment."),
-        s if s >= 500 => format!("{provider_name} is having problems ({s}). Try again."),
-        s => format!("{provider_name}: request failed ({s}). {detail}").trim_end().to_string(),
+        return true;
+    }
+    let Some(last) = turns.last_mut() else { return false };
+    let n = last.text.chars().count();
+    if n < 2_000 {
+        return false;
+    }
+    last.text = format!("[…]{}", last.text.chars().skip(n * 9 / 20).collect::<String>());
+    true
+}
+
+/// The instructions as part of the first message, for models without a system role.
+pub fn system_into_chat(system: &str, turns: &mut Vec<Turn>) {
+    match turns.iter_mut().find(|t| t.role == Role::User) {
+        Some(t) => t.text = format!("{system}\n\n---\n\n{}", t.text),
+        None => turns.insert(0, Turn { role: Role::User, text: system.to_string(), images: vec![] }),
     }
 }
 
@@ -669,6 +771,33 @@ mod tests {
                 images: vec![Image { mime: "image/png".into(), data: "QUJD".into(), ..Default::default() }],
             },
         ]
+    }
+
+    #[test]
+    fn refusals() {
+        use Refusal::*;
+        assert_eq!(refusal(400, r#"{"error":{"message":"The model `llama-3.3-70b-versatile` has been decommissioned","code":"model_decommissioned"}}"#), Gone);
+        assert_eq!(refusal(404, "models/x is not found for API version v1beta"), Gone);
+        assert_eq!(refusal(413, r#"{"error":{"message":"Request too large for model `openai/gpt-oss-120b` on tokens per minute (TPM): Limit 8000, Requested 9500","code":"rate_limit_exceeded"}}"#), TooLong);
+        assert_eq!(refusal(429, "Rate limit reached for model x on tokens per minute"), Limit { account: false });
+        assert_eq!(refusal(429, "Rate limit exceeded: free-models-per-day."), Limit { account: true });
+        assert_eq!(refusal(400, "User location is not supported for the API use."), Key);
+        assert_eq!(refusal(503, "The model is overloaded"), Busy);
+        assert_eq!(refusal(400, "Provider returned error"), Busy);
+        assert_eq!(refusal(400, "bad field"), Other);
+        assert_eq!(error_in(r#"{"error":{"message":"Provider returned error","code":429}}"#), Some(429));
+        assert_eq!(error_in(r#"{"choices":[]}"#), None);
+        assert!(friendly_http_error(404, r#"{"error":{"message":"No endpoints found matching your data policy (Free model publication)."}}"#, "OpenRouter").contains("settings/privacy"));
+    }
+
+    #[test]
+    fn long_chats_get_shorter() {
+        let mut t: Vec<Turn> = (0..20).map(|i| Turn { role: if i % 2 == 0 { Role::User } else { Role::Model }, text: format!("{i} {}", "x".repeat(500)), images: vec![] }).collect();
+        assert!(shorten("sys", &mut t));
+        assert!(t.len() < 12 && t[0].role == Role::User && t.last().unwrap().text.starts_with("19 "));
+        let mut one = vec![Turn { role: Role::User, text: format!("{}question?", "file ".repeat(2000)), images: vec![] }];
+        assert!(shorten("sys", &mut one) && one[0].text.ends_with("question?") && one[0].text.len() < 6000);
+        assert!(!shorten("sys", &mut vec![Turn { role: Role::User, text: "short".into(), images: vec![] }]));
     }
 
     #[test]
@@ -822,7 +951,7 @@ mod tests {
 
     #[test]
     fn gemini_tools_thinking_and_parts() {
-        let opts = GenOptions { think: false, thinking_level: "low".into(), code_execution: true, web_search: true, safety_off: true };
+        let opts = GenOptions { think: false, thinking_level: "low".into(), code_execution: true, web_search: true, safety_off: true, plain: false };
         let r = build_request(ProviderKind::Gemini, "https://g/v1beta", "K", "gemini-3.1-flash-lite", "", &turns(), None, &opts);
         let b: Value = serde_json::from_str(&r.body).unwrap();
         assert_eq!(b["generationConfig"]["thinkingConfig"]["thinkingLevel"], "minimal");

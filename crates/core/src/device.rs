@@ -111,6 +111,25 @@ pub struct LocalMessage {
     pub content: String,
 }
 
+/// How many of the oldest turns to leave out so the chat fits (never the newest one).
+/// They go in blocks of a third of the space, not one by one: the start of the chat then
+/// stays the same for many answers, and the engine can reuse what it already read.
+pub fn turns_to_drop(system: usize, turns: &[usize], budget: usize) -> usize {
+    let over = (system + turns.iter().sum::<usize>()).saturating_sub(budget);
+    if over == 0 {
+        return 0;
+    }
+    let block = (budget / 3).max(1);
+    let target = over.div_ceil(block) * block;
+    let mut gone = 0;
+    let mut n = 0;
+    while n + 1 < turns.len() && gone < target {
+        gone += turns[n];
+        n += 1;
+    }
+    n
+}
+
 /// Turns the chat into template messages that fit the context window
 /// (about 3.5 characters per token). The system prompt may use at most half.
 pub fn fit_messages(system: &str, turns: &[(bool, String)], ctx: u32, max_out: u32) -> Vec<LocalMessage> {
@@ -135,25 +154,15 @@ pub fn fit_messages(system: &str, turns: &[(bool, String)], ctx: u32, max_out: u
             _ => msgs.push(LocalMessage { role: role.into(), content: text.into() }),
         }
     }
-    // When the chat no longer fits, drop old turns down to about two thirds, not just
-    // enough: the start then stays the same for the next answers, which lets the engine
-    // reuse what it already read.
-    let total: usize = system.chars().count() + msgs.iter().map(|m| m.content.chars().count() + 16).sum::<usize>();
-    let limit = if total > budget { budget * 2 / 3 } else { budget };
-    let mut used = system.chars().count();
-    let mut kept: Vec<LocalMessage> = Vec::new();
-    for (i, m) in msgs.iter().enumerate().rev() {
-        let len = m.content.chars().count();
-        used += len + 16;
-        if used > limit && !kept.is_empty() {
-            break;
-        }
-        if i == msgs.len() - 1 && used > budget {
-            let keep = budget.saturating_sub(system.chars().count()).max(200);
-            let tail: String = m.content.chars().skip(len.saturating_sub(keep)).collect();
-            kept.insert(0, LocalMessage { role: m.role.clone(), content: tail });
-        } else {
-            kept.insert(0, m.clone());
+    let costs: Vec<usize> = msgs.iter().map(|m| m.content.chars().count() + 16).collect();
+    let drop = turns_to_drop(system.chars().count(), &costs, budget);
+    let mut kept = msgs.split_off(drop);
+    // The newest message alone is too long: keep its end.
+    if let [only] = kept.as_mut_slice() {
+        let room = budget.saturating_sub(system.chars().count()).max(200);
+        let len = only.content.chars().count();
+        if len > room {
+            only.content = only.content.chars().skip(len - room).collect();
         }
     }
     while kept.first().map(|m| m.role != "user").unwrap_or(false) {
@@ -280,6 +289,21 @@ mod tests {
         assert_eq!(run(&["Hello ", "<b>x</b>"]), ("Hello <b>x</b>".into(), "".into()));
         assert_eq!(run(&["  ", "<think>", "</think>", "Hi"]), ("Hi".into(), "".into()));
         assert_eq!(run(&["<", "3 you"]), ("<3 you".into(), "".into()));
+    }
+
+    #[test]
+    fn a_long_chat_keeps_the_same_start() {
+        // 200 messages, one more each time: the first message kept may only change now and then.
+        let all: Vec<(bool, String)> = (0..200).map(|i| (i % 2 == 0, format!("{i} {}", "word ".repeat(20 + i % 13)))).collect();
+        let mut starts = Vec::new();
+        for n in (21..200).step_by(2) {
+            let m = fit_messages("You are helpful.", &all[..n], 4096, 768);
+            assert_eq!(m.last().unwrap().content, all[n - 1].1.trim());
+            assert!(m.iter().map(|x| x.content.chars().count()).sum::<usize>() <= 11_424);
+            starts.push(m[1].content.clone());
+        }
+        let changes = starts.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!((2..=8).contains(&changes), "{changes} of {}", starts.len());
     }
 
     #[test]

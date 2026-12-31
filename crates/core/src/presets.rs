@@ -1,4 +1,6 @@
 //! Providers offered when the user adds one. Free options first.
+//! The model names are only a start: they are checked against the provider's own list
+//! when it is added, and again when one stops working (see `models`).
 
 use crate::types::ProviderKind;
 
@@ -21,7 +23,7 @@ pub const PRESETS: &[Preset] = &[
         name: "Google Gemini (free tier)",
         kind: ProviderKind::Gemini,
         base_url: "https://generativelanguage.googleapis.com/v1beta",
-        models: &["gemini-3.1-flash-lite", "gemma-4-26b-a4b-it", "gemma-4-31b-it"],
+        models: &["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-3.8-flash"],
         key_url: "https://aistudio.google.com/apikey",
         free: true,
         needs_key: true,
@@ -31,7 +33,8 @@ pub const PRESETS: &[Preset] = &[
         name: "OpenRouter (free models)",
         kind: ProviderKind::Openai,
         base_url: "https://openrouter.ai/api/v1",
-        models: &[],
+        // Picks a free model that works right now; the named ones change every few weeks.
+        models: &["openrouter/free"],
         key_url: "https://openrouter.ai/keys",
         free: true,
         needs_key: true,
@@ -41,7 +44,7 @@ pub const PRESETS: &[Preset] = &[
         name: "Groq (free, fast)",
         kind: ProviderKind::Openai,
         base_url: "https://api.groq.com/openai/v1",
-        models: &["llama-3.3-70b-versatile", "qwen/qwen3-32b"],
+        models: &["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
         key_url: "https://console.groq.com/keys",
         free: true,
         needs_key: true,
