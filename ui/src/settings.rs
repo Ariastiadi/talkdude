@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use talkdude_core::presets::{preset, PRESETS};
+use talkdude_core::presets::{keyless, preset, PRESETS};
 use talkdude_core::{Provider, ProviderKind};
 
 use crate::bridge;
@@ -57,7 +57,7 @@ impl Draft {
                 .find(|x| x.base_url == p.base_url)
                 .map(|x| x.key_url.to_string())
                 .unwrap_or_default(),
-            needs_key: !p.base_url.starts_with("http://"),
+            needs_key: !p.base_url.starts_with("http://") && !keyless(&p.base_url),
         }
     }
 
@@ -151,7 +151,7 @@ fn Providers() -> impl IntoView {
                     });
                     c.reload_providers();
                     // A new provider is always checked: a wrong key or an old model shows up now, not in a chat.
-                    if then_fetch || (d.id.is_empty() && p.has_key) {
+                    if then_fetch || (d.id.is_empty() && (p.has_key || keyless(&p.base_url))) {
                         let free_only = d.preset == "openrouter-free" || d.name.to_lowercase().contains("free models");
                         match bridge::provider_models(&id, free_only).await {
                             Ok(list) if list.is_empty() => status.set(Some((true, "Connected, but the list of models was empty.".into()))),
@@ -225,7 +225,7 @@ fn Providers() -> impl IntoView {
                                     <div class="prov-name">{p.name.clone()}</div>
                                     <div class="prov-meta">
                                         {kind_label(p.kind)} " · " {crate::state::count(p.models.len(), "model", "models")} " · "
-                                        {if p.has_key { "key saved" } else if p.base_url.starts_with("http://") { "no key needed" } else { "no key" }}
+                                        {if p.has_key { "key saved" } else if p.base_url.starts_with("http://") || keyless(&p.base_url) { "no key needed" } else { "no key" }}
                                     </div>
                                 </button>
                             }
@@ -272,11 +272,13 @@ fn Providers() -> impl IntoView {
                 let key_url = d.key_url.clone();
                 let has_key = d.has_key;
                 let needs_key = d.needs_key;
+                let note = PRESETS.iter().find(|x| x.base_url == d.base_url).map(|x| x.note).unwrap_or("");
                 view! {
                     <div class="form">
+                        {(!note.is_empty()).then(|| view! { <p class="hint">{note}</p> })}
                         <label>"Name"<input type="text" prop:value=d.name.clone() on:input=field(|d, v| d.name = v) /></label>
                         <label>"Base URL"<input type="url" inputmode="url" spellcheck="false" prop:value=d.base_url.clone()
-                            on:input=field(|d, v| { d.needs_key = !v.trim().starts_with("http://"); d.base_url = v }) /></label>
+                            on:input=field(|d, v| { d.needs_key = !v.trim().starts_with("http://") && !keyless(&v); d.base_url = v }) /></label>
                         <label>
                             {if needs_key { "API key" } else { "API key (optional)" }}
                             <input type="password" autocomplete="off" spellcheck="false"

@@ -1323,38 +1323,31 @@ fn AiSetup() -> impl IntoView {
         }
         done
     });
-    let start_gemini = move || {
-        if busy.get_untracked() {
-            return; // already checking (Enter pressed twice)
-        }
-        let k = key.get_untracked().trim().to_string();
-        if k.len() < 20 {
-            status.set(Some((false, "Paste the whole key from Google AI Studio.".into())));
-            return;
-        }
-        let p = talkdude_core::presets::PRESETS.iter().find(|p| p.key == "gemini").expect("gemini preset");
+    // Saves the provider, checks it, and starts with its best model.
+    let start = move |preset: &'static str, name: &'static str, k: Option<String>, status: RwSignal<Option<(bool, String)>>| {
+        let p = talkdude_core::presets::preset(preset).expect("a known preset");
         let prov = talkdude_core::Provider {
             id: String::new(),
             kind: p.kind,
-            name: "Google Gemini".into(),
+            name: if k.is_some() { name.into() } else { p.name.into() },
             base_url: p.base_url.into(),
             models: p.models.iter().map(|m| m.to_string()).collect(),
             has_key: false,
         };
         busy.set(true);
-        status.set(Some((true, "Checking the key…".into())));
+        status.set(Some((true, if k.is_some() { "Checking the key…" } else { "Connecting…" }.into())));
         spawn_local(async move {
-            match bridge::provider_save(&prov, Some(k)).await {
+            match bridge::provider_save(&prov, k).await {
                 Ok(saved) => match bridge::provider_models(&saved.id, false).await {
                     Ok(list) => {
-                        // Only the models this key really has.
+                        // Only the models that are really there.
                         let mut saved = saved;
                         saved.models = talkdude_core::models::refreshed(&saved.models, &list);
                         let _ = bridge::provider_save(&saved, None).await;
                         c.reload_providers();
                         c.set_model(talkdude_core::make_model_id(&saved.id, &saved.models[0]));
                         status.set(None);
-                        c.notify("Gemini is ready. Say hi!");
+                        c.notify(format!("{name} is ready. Say hi!"));
                     }
                     Err(e) => {
                         let _ = bridge::provider_delete(&saved.id).await;
@@ -1366,9 +1359,27 @@ fn AiSetup() -> impl IntoView {
             busy.set(false);
         });
     };
+    let start_gemini = move || {
+        if busy.get_untracked() {
+            return; // already checking (Enter pressed twice)
+        }
+        let k = key.get_untracked().trim().to_string();
+        if k.len() < 20 {
+            status.set(Some((false, "Paste the whole key from Google AI Studio.".into())));
+            return;
+        }
+        start("gemini", "Google Gemini", Some(k), status);
+    };
+    let cloud_status = RwSignal::new(None::<(bool, String)>);
     view! {
-        <p class="welcome-sub">"Choose an AI to start chatting. Both are free."</p>
+        <p class="welcome-sub">"Choose an AI to start. All are free."</p>
         <div class="setup-cards">
+            <div class="setup-card">
+                <div class="setup-head">{icons::globe()}<span class="setup-title">"Cloud AI without a key"</span></div>
+                <p class="setup-sub">"No account and nothing to download. Runs at OVHcloud in Europe, which says it doesn't store what you send. A few messages a minute."</p>
+                <button class="btn-primary" disabled=move || busy.get() on:click=move |_| start("ovh", "OVHcloud", None, cloud_status)>"Start now"</button>
+                {move || cloud_status.get().map(|(ok, m)| view! { <div class=if ok { "status ok" } else { "status bad" }>{m}</div> })}
+            </div>
             <div class="setup-card">
                 <div class="setup-head">{icons::chip()}<span class="setup-title">"On-device AI"</span></div>
                 <p class="setup-sub">"Runs on this device. No key, no limits, works offline."</p>
@@ -1406,6 +1417,6 @@ fn AiSetup() -> impl IntoView {
                 {move || status.get().map(|(ok, m)| view! { <div class=if ok { "status ok" } else { "status bad" }>{m}</div> })}
             </div>
         </div>
-        <button class="link-btn setup-more" on:click=move |_| c.open_settings(SettingsTab::Providers)>"Other AI providers: Groq, OpenRouter, OpenAI, Claude, Ollama…"</button>
+        <button class="link-btn setup-more" on:click=move |_| c.open_settings(SettingsTab::Providers)>"Other AI providers: Kilo, Groq, OpenRouter, OpenAI, Claude, Ollama…"</button>
     }
 }
