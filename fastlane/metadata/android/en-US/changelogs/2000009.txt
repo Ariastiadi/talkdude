@@ -1,0 +1,4 @@
+- New: free cloud AI without a key or an account. Tap "Start now" on the first screen, or add OVHcloud or Kilo in Settings → AI providers.
+- talkdude takes turns between the free models, because each one only takes a few messages a minute.
+- New: Z.ai's free GLM models (with a key).
+- A model that just hit its limit is skipped for a minute, so answers come sooner.
