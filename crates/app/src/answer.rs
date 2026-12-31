@@ -2,6 +2,7 @@
 //! model (a cloud provider or the on-device engine). Saves the reply itself.
 
 use futures_util::StreamExt;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -11,7 +12,7 @@ use talkdude_core::device::{self, DeviceModel, LocalMessage, DEVICE_PROVIDER_ID}
 use talkdude_core::memory::{self, Command, Note};
 use talkdude_core::net::{self, Endpoint};
 use talkdude_core::web::{self, Source};
-use talkdude_core::protocol::gemini_searches;
+use talkdude_core::protocol::{gemini_searches, Refusal};
 use talkdude_core::{prompt, split_model_id, AnswerOptions, GenOptions, Image, Message, Provider, ProviderKind, Role, StreamEvent, Turn};
 
 use crate::host::{DeviceJob, Emit, Host};
@@ -109,6 +110,8 @@ pub fn device_messages(system: &str, turns: &[Turn], n_ctx: u32, max_out: u32, s
     device::fit_messages(system, &pairs, n_ctx, max_out)
 }
 
+/// A model to ask: its provider, name and key.
+type Candidate = (Provider, String, String);
 type Collected = Arc<Mutex<(String, String, Option<String>, Vec<Image>, Vec<Source>)>>;
 
 /// Takes an answer off the "running" list when it ends, however it ends.
@@ -165,25 +168,31 @@ fn collector(c: Collected, sink: Sink, held: Option<Arc<Mutex<Option<String>>>>)
 }
 
 impl<H: Host> App<H> {
-    /// Models to try when this one hits its limit: the same provider's others, then other providers.
-    fn backup_models(&self, p: &Provider, model: &str) -> Vec<(Provider, String, String)> {
-        let mut out = Vec::new();
+    /// Models to try when this one gives no answer: the same provider's others, then other providers.
+    fn backup_models(&self, p: &Provider, model: &str) -> VecDeque<Candidate> {
+        let mut out = VecDeque::new();
         let key = self.host.secret(&p.id).unwrap_or_default();
-        for m in p.models.iter().filter(|m| m.as_str() != model).take(2) {
-            out.push((p.clone(), m.clone(), key.clone()));
+        for m in p.models.iter().filter(|m| m.as_str() != model).take(3) {
+            out.push_back((p.clone(), m.clone(), key.clone()));
         }
         if let Ok(all) = self.with_store(|s| s.providers()) {
             for o in all.into_iter().filter(|o| o.id != p.id) {
                 let k = self.host.secret(&o.id).unwrap_or_default();
-                if (k.is_empty() && needs_key(&o)) || o.models.is_empty() {
+                if k.is_empty() && needs_key(&o) {
                     continue;
                 }
-                let m = o.models[0].clone();
-                out.push((o, m, k));
+                for m in o.models.iter().take(2) {
+                    out.push_back((o.clone(), m.clone(), k.clone()));
+                }
             }
         }
-        out.truncate(4);
+        out.truncate(7);
         out
+    }
+
+    /// The on-device model that can stand in when no other AI answers.
+    fn device_backup(&self) -> Option<&'static DeviceModel> {
+        self.host.device_models().into_iter().filter(|m| self.device_file_ready(m.file(), m.size)).max_by_key(|m| (m.size < 1_500_000_000, m.size))
     }
 
     /// Model file on this device, when it is completely downloaded.
@@ -438,14 +447,18 @@ impl<H: Host> App<H> {
                 }
             }
         }
-        if !web_blocks.is_empty() {
-            parts.push(web_blocks.join("\n\n"));
-            parts.push(web::WEB_RULES.into());
+        let mut web_text = if web_blocks.is_empty() { String::new() } else { format!("{}\n\n{}", web_blocks.join("\n\n"), web::WEB_RULES) };
+        if device_model.is_none() && !web_text.is_empty() {
+            parts.push(std::mem::take(&mut web_text));
         }
         let system = parts.join("\n\n");
         let gemini_id = provider.as_ref().filter(|p| p.kind == ProviderKind::Gemini).map(|p| p.id.as_str());
         let messages = files_for(&ctx.messages, gemini_id, now_ms());
-        let turns = prompt::turns_from(&messages, prompt::file_budget(device_model.is_some(), self.host.is_phone()));
+        let mut turns = prompt::turns_from(&messages, prompt::file_budget(device_model.is_some(), self.host.is_phone()));
+        // On-device: right before the question, so the chat before it needn't be read again.
+        if let Some(t) = turns.last_mut().filter(|t| t.role == Role::User && !web_text.is_empty()) {
+            t.text = format!("{web_text}\n\n{}", t.text);
+        }
         if turns.is_empty() {
             unregister();
             return fail("There is nothing to answer yet.".into());
@@ -458,6 +471,7 @@ impl<H: Host> App<H> {
             code_execution: ctx.tools.as_ref().map(|t| t.code_execution).unwrap_or(ctx.settings.code_execution),
             web_search: gemini_search,
             safety_off: ctx.settings.safety_off,
+            plain: false,
         };
         let collected = Arc::new(Mutex::new((String::new(), String::new(), None::<String>, Vec::<Image>::new(), Vec::<Source>::new())));
         // The model that actually answered (another one may take over).
@@ -470,11 +484,15 @@ impl<H: Host> App<H> {
                 self.host.run_device(job, cancel.clone(), emit).await;
             }
             (None, Some(p)) => {
-                let backups = if ctx.settings.fallback { self.backup_models(p, &model_name) } else { vec![] };
-                let mut current: (Provider, String, String) = (p.clone(), model_name.clone(), key.clone());
-                let mut next = backups.into_iter();
+                let mut queue = if ctx.settings.fallback { self.backup_models(p, &model_name) } else { VecDeque::new() };
+                let mut current: Candidate = (p.clone(), model_name.clone(), key.clone());
                 let mut system = system.clone();
                 let mut gen = gen.clone();
+                // Providers whose list of models was read again in this answer.
+                let mut refreshed: Vec<String> = Vec::new();
+                let mut tried: Vec<String> = Vec::new();
+                let mut first_error: Option<String> = None;
+                let mut waited = false;
                 loop {
                     let held = Arc::new(Mutex::new(None::<String>));
                     let (cp, cm, ck) = &current;
@@ -482,46 +500,115 @@ impl<H: Host> App<H> {
                     let emit = collector(collected.clone(), sink.clone(), Some(held.clone()));
                     let out = net::stream_chat(&self.client, &ep, cm, &system, &turns, None, &gen, cancel.clone(), emit).await;
                     let error = held.lock().ok().and_then(|mut h| h.take());
-                    if out.hit_limit() && !*cancel.borrow() {
-                        if let Some(n) = next.next() {
-                            send(StreamEvent::Notice(format!("{cm} hit its limit, so {} answered instead.", n.1)));
+                    if *cancel.borrow() {
+                        break;
+                    }
+                    let Some(why) = out.failed() else {
+                        // An answer (perhaps cut off, with an error at its end).
+                        if let Some(e) = error {
                             if let Ok(mut g) = collected.lock() {
-                                g.2 = None;
+                                g.2 = Some(e.clone());
                             }
-                            // Google search was Gemini's job; another kind of model gets the app's search.
-                            let can_search = n.0.kind == ProviderKind::Gemini && gemini_searches(&n.1);
-                            if gen.web_search && !can_search {
-                                gen.web_search = false;
-                                let mut found = sources.clone();
-                                let mut blocks = Vec::new();
-                                let mut stop = cancel.clone();
-                                tokio::select! {
-                                    b = search_web(&self.client, &user_text, budget, &mut found, &send) => blocks = b,
-                                    _ = stop.wait_for(|c| *c) => {},
-                                }
-                                if *cancel.borrow() {
-                                    break;
-                                }
-                                if !blocks.is_empty() {
-                                    system = format!("{system}\n\n{}\n\n{}", blocks.join("\n\n"), web::WEB_RULES);
-                                }
-                                if found.len() > sources.len() {
-                                    send(StreamEvent::Sources(found.clone()));
-                                    sources = found;
+                            send(StreamEvent::Error(e));
+                        }
+                        break;
+                    };
+                    if let Ok(mut g) = collected.lock() {
+                        // Nothing of the failed attempt stays (it may have been thinking already).
+                        g.1.clear();
+                        g.2 = None;
+                    }
+                    let reason = error.clone().unwrap_or_default();
+                    first_error = first_error.or(error);
+                    let (pid, failed) = (cp.id.clone(), cm.clone());
+                    // Google's own search has a separate, small quota: the app searches instead.
+                    let own_search = gen.web_search && matches!(why, Refusal::Limit { .. } | Refusal::Other);
+                    if !own_search {
+                        tried.push(failed.clone());
+                        if why == Refusal::Gone && !refreshed.contains(&pid) {
+                            // Retired: take the models the provider has now.
+                            refreshed.push(pid.clone());
+                            if let Some(now) = self.provider_refresh(&pid).await {
+                                queue.retain(|q| q.0.id != pid);
+                                if ctx.settings.fallback || !now.contains(&failed) {
+                                    let fresh = now.into_iter().filter(|m| !tried.contains(m)).take(3);
+                                    for m in fresh.collect::<Vec<_>>().into_iter().rev() {
+                                        queue.push_front((current.0.clone(), m, current.2.clone()));
+                                    }
                                 }
                             }
-                            answered_by = talkdude_core::make_model_id(&n.0.id, &n.1);
-                            current = n;
-                            continue;
+                        }
+                        if matches!(why, Refusal::Key | Refusal::Unreachable | Refusal::Limit { account: true }) {
+                            queue.retain(|q| q.0.id != pid);
                         }
                     }
-                    if let Some(e) = error {
+                    let next = if own_search { Some(current.clone()) } else { queue.pop_front() };
+                    let Some(n) = next else {
+                        // Nobody else to ask. A busy model often answers a moment later.
+                        if !waited && matches!(why, Refusal::Busy | Refusal::Limit { account: false }) && out.retry_after.unwrap_or(0) <= 20 {
+                            waited = true;
+                            send(StreamEvent::Status(format!("{failed} is busy, trying again…")));
+                            let mut stop = cancel.clone();
+                            tokio::select! {
+                                _ = net::sleep(std::time::Duration::from_secs(out.retry_after.unwrap_or(4).max(2))) => {},
+                                _ = stop.wait_for(|c| *c) => break,
+                            }
+                            continue;
+                        }
+                        if let Some(m) = self.device_backup().filter(|_| ctx.settings.fallback) {
+                            send(StreamEvent::Notice(format!("{} didn't answer, so {} on this device did.", tried[0], m.name)));
+                            send(StreamEvent::Status(format!("Starting {}…", m.name)));
+                            answered_by = talkdude_core::make_model_id(DEVICE_PROVIDER_ID, m.key);
+                            let messages = files_for(&ctx.messages, None, now_ms());
+                            let turns = prompt::turns_from(&messages, prompt::file_budget(true, self.host.is_phone()));
+                            let job = DeviceJob { model: m, system: system.clone(), messages, turns, think: false };
+                            let emit: Emit = Box::new(collector(collected.clone(), sink.clone(), None));
+                            self.host.run_device(job, cancel.clone(), emit).await;
+                            break;
+                        }
+                        let mut e = first_error.take().unwrap_or_else(|| "There was no answer. Try again.".into());
+                        if tried.len() > 1 {
+                            e = format!("{e}\n\nAlso tried without luck: {}.", tried[1..].join(", "));
+                        }
                         if let Ok(mut g) = collected.lock() {
                             g.2 = Some(e.clone());
                         }
                         send(StreamEvent::Error(e));
+                        break;
+                    };
+                    if !own_search {
+                        send(StreamEvent::Notice(match why {
+                            Refusal::Limit { .. } => format!("{failed} hit its limit, so {} answered instead.", n.1),
+                            Refusal::Gone => format!("{failed} is no longer offered, so {} answered instead.", n.1),
+                            // Something the user can fix: say what.
+                            Refusal::Key => format!("{reason} Meanwhile {} answered.", n.1),
+                            _ => format!("{failed} didn't answer, so {} did.", n.1),
+                        }));
                     }
-                    break;
+                    // Google search was Gemini's job; another kind of model gets the app's search.
+                    let can_search = !own_search && n.0.kind == ProviderKind::Gemini && gemini_searches(&n.1);
+                    if gen.web_search && !can_search {
+                        gen.web_search = false;
+                        let mut found = sources.clone();
+                        let mut blocks = Vec::new();
+                        let mut stop = cancel.clone();
+                        tokio::select! {
+                            b = search_web(&self.client, &user_text, budget, &mut found, &send) => blocks = b,
+                            _ = stop.wait_for(|c| *c) => {},
+                        }
+                        if *cancel.borrow() {
+                            break;
+                        }
+                        if !blocks.is_empty() {
+                            system = format!("{system}\n\n{}\n\n{}", blocks.join("\n\n"), web::WEB_RULES);
+                        }
+                        if found.len() > sources.len() {
+                            send(StreamEvent::Sources(found.clone()));
+                            sources = found;
+                        }
+                    }
+                    answered_by = talkdude_core::make_model_id(&n.0.id, &n.1);
+                    current = n;
                 }
             }
             _ => {}
@@ -585,7 +672,9 @@ impl<H: Host> App<H> {
         };
 
         // 5. Learn durable facts about the user, in the background (normal chats only).
-        if ctx.settings.learning && !is_character && !was_command && !remembered && error.is_none() && !stopped && memory::worth_learning(&user_text) {
+        // OpenRouter's free plan has 50 messages a day: only clearly personal ones are worth one more.
+        let scarce = talkdude_core::models::is_free_id(split_model_id(&answered_by).map(|x| x.1).unwrap_or("")) && !memory::is_personal(&user_text);
+        if ctx.settings.learning && !is_character && !was_command && !remembered && error.is_none() && !stopped && !scarce && memory::worth_learning(&user_text) {
             self.learn(conversation_id, answered_by, user_text);
         }
         Ok(Some(saved))
@@ -634,7 +723,6 @@ pub fn files_for(messages: &[Message], gemini_provider: Option<&str>, now: i64) 
         .collect()
 }
 
-/// The app's own web search: opens the best pages and lists the rest.
 /// Reads web pages, `at_once` at a time, and gives them back in the order asked for.
 fn open_pages<'a>(client: &'a reqwest::Client, urls: &'a [String], at_once: usize, max_chars: usize) -> impl futures_util::Stream<Item = (usize, Option<(String, String)>)> + Unpin + 'a {
     Box::pin(
@@ -644,6 +732,7 @@ fn open_pages<'a>(client: &'a reqwest::Client, urls: &'a [String], at_once: usiz
     )
 }
 
+/// The app's own web search: opens the best pages and lists the rest.
 async fn search_web(
     client: &reqwest::Client,
     user_text: &str,

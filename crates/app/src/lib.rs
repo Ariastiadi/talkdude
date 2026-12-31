@@ -154,6 +154,21 @@ impl<H: Host> App<H> {
         net::list_models(&self.client, &ep, free_only).await
     }
 
+    /// Asks the provider for its models and replaces the saved ones it no longer has.
+    /// None when the list couldn't be read.
+    pub async fn provider_refresh(&self, id: &str) -> Option<Vec<String>> {
+        let mut p = self.with_store(|s| s.provider(id)).ok()??;
+        // Only free models saved: only free ones take their place.
+        let free_only = p.base_url.contains("openrouter.ai") && p.models.iter().all(|m| talkdude_core::models::is_free_id(m));
+        let list = net::timeout(std::time::Duration::from_secs(15), self.provider_models(id, free_only)).await.ok()?.ok()?;
+        let models = talkdude_core::models::refreshed(&p.models, &list);
+        if models != p.models {
+            p.models = models.clone();
+            self.with_store(|s| s.save_provider(&p)).ok()?;
+        }
+        Some(models)
+    }
+
     // === Settings ===
 
     pub fn settings(&self) -> Result<Settings, String> {
@@ -295,6 +310,9 @@ impl<H: Host> App<H> {
         let (provider_id, model_name) = talkdude_core::split_model_id(model).ok_or("No model.")?;
         if provider_id == DEVICE_PROVIDER_ID {
             return Err("On-device models keep the first words as the title.".into());
+        }
+        if talkdude_core::models::is_free_id(model_name) {
+            return Err("A title isn't worth one of the 50 free messages a day.".into());
         }
         let p = self.with_store(|s| s.provider(provider_id))?.ok_or("Provider not found.")?;
         let key = self.host.secret(&p.id).unwrap_or_default();
@@ -772,5 +790,97 @@ mod tests {
         app.gemini_upload_cancel(&id);
         assert!(piece.await.unwrap().is_err());
         assert!(t.elapsed() < Duration::from_secs(2));
+    }
+    /// A provider that retired its models: answers per (model in the request) or path.
+    fn fake_provider(answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static) -> String {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in server.incoming() {
+                let mut s = s.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).to_string();
+                    let Some(end) = text.find("\r\n\r\n") else { continue };
+                    let len = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if n == 0 || req.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).to_string();
+                let path = text.split(' ').nth(1).unwrap_or("").to_string();
+                let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+                let model = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|j| j["model"].as_str().map(String::from)).unwrap_or_default();
+                let (status, body) = answer(&path, &model);
+                let kind = if body.starts_with("data:") { "text/event-stream" } else { "application/json" };
+                let _ = write!(s, "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        base
+    }
+
+    fn says(text: &str) -> (u16, String) {
+        (200, format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n"))
+    }
+
+    async fn ask(providers: Vec<(&str, String, Vec<&str>)>) -> (std::sync::Arc<App<TestHost>>, Message, Vec<String>) {
+        let app = std::sync::Arc::new(App::new(Store::open_in_memory().unwrap(), TestHost));
+        let model = format!("{}::{}", providers[0].0, providers[0].2[0]);
+        for (id, base, models) in providers {
+            let p = Provider { id: id.into(), kind: talkdude_core::ProviderKind::Openai, name: id.into(), base_url: base, models: models.iter().map(|m| m.to_string()).collect(), has_key: true };
+            app.with_store(|s| s.save_provider(&p)).unwrap();
+        }
+        let c = app.conversation_create("t".into(), model.clone(), None).unwrap();
+        let hi = Message { id: String::new(), conversation_id: c.id.clone(), role: Role::User, text: "hi".into(), thinking: String::new(), images: vec![], error: None, created: 0, files: vec![], sources: vec![], variants: vec![], variant: 0, branch: String::new(), branch_index: 0, branch_count: 0 };
+        app.message_add(hi).unwrap();
+        let notices = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let n = notices.clone();
+        let sink: Sink = std::sync::Arc::new(move |ev| if let talkdude_core::StreamEvent::Notice(t) = ev { n.lock().unwrap().push(t) });
+        let options = talkdude_core::AnswerOptions { model, web: false, think: false, replace: None };
+        let m = app.chat(c.id, options, None, sink).await.unwrap().unwrap();
+        let notices = notices.lock().unwrap().clone();
+        (app, m, notices)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_retired_model_is_replaced_for_good() {
+        let base = fake_provider(|path, model| match (path, model) {
+            ("/v1/models", _) => (200, r#"{"data":[{"id":"whisper-large-v3"},{"id":"openai/gpt-oss-120b"},{"id":"openai/gpt-oss-20b"}]}"#.into()),
+            (_, "openai/gpt-oss-120b") => says("still here"),
+            _ => (400, r#"{"error":{"message":"The model has been decommissioned","code":"model_decommissioned"}}"#.into()),
+        });
+        let (app, m, notices) = ask(vec![("groq", base, vec!["llama-3.3-70b-versatile", "qwen/qwen3-32b"])]).await;
+        assert_eq!((m.text.as_str(), m.error), ("still here", None));
+        assert_eq!(notices, ["llama-3.3-70b-versatile is no longer offered, so openai/gpt-oss-120b answered instead."]);
+        assert_eq!(app.providers().unwrap()[0].models, ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_provider_answers() {
+        let dead = fake_provider(|_, _| (429, r#"{"error":{"message":"Rate limit exceeded: free-models-per-day."}}"#.into()));
+        let broken = fake_provider(|_, _| (500, "<html>oops</html>".into()));
+        let good = fake_provider(|_, _| says("hello"));
+        let (_, m, _) = ask(vec![("a", dead, vec!["x:free", "y:free"]), ("b", broken, vec!["z"]), ("c", good, vec!["w"])]).await;
+        assert_eq!((m.text.as_str(), m.error), ("hello", None));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn when_nobody_answers_the_first_reason_is_shown() {
+        let a = fake_provider(|_, _| (401, "{}".into()));
+        let b = fake_provider(|_, _| (402, r#"{"error":{"message":"Insufficient credits"}}"#.into()));
+        let (_, m, _) = ask(vec![("a", a, vec!["x", "y"]), ("b", b, vec!["z"])]).await;
+        let e = m.error.unwrap();
+        assert!(e.starts_with("a: invalid API key") && e.ends_with("Also tried without luck: z."), "{e}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_busy_model_gets_a_second_chance() {
+        let n = std::sync::atomic::AtomicU32::new(0);
+        let base = fake_provider(move |_, _| if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { (503, "{}".into()) } else { says("ok now") });
+        let (_, m, _) = ask(vec![("a", base, vec!["only"])]).await;
+        assert_eq!((m.text.as_str(), m.error), ("ok now", None));
     }
 }

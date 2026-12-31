@@ -120,7 +120,7 @@ impl Store {
     fn init(conn: Connection) -> rusqlite::Result<Store> {
         // The browser's storage has no shared memory, so no WAL there.
         #[cfg(not(target_arch = "wasm32"))]
-        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS conversations (
