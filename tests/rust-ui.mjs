@@ -66,7 +66,7 @@ const mock = () => {
         return { ...p, hasKey: !!db.keys[p.id] };
       }
       case "td_provider_delete": db.providers = db.providers.filter((p) => p.id !== a.id); delete db.keys[a.id]; return null;
-      case "td_provider_models": if (!db.keys[a.id]) throw "add an API key first."; return ["m-a", "m-b"];
+      case "td_provider_models": if (!db.keys[a.id]) throw "add an API key first."; return ["whisper-large-v3", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
       case "td_settings": return db.settings;
       case "td_settings_save": db.settings = a.settings; return null;
       case "td_persona": return db.persona;
@@ -321,7 +321,7 @@ async function run(viewport) {
   await page.click(".dialog-head .icon-btn");
 
   const models = await page.$$eval(".model-picker option", (o) => o.map((x) => x.textContent));
-  check("model picker lists models", models.includes("llama-3.3-70b-versatile"), models.join(","));
+  check("model picker lists models", models.includes("openai/gpt-oss-120b") && !models.join().includes("whisper"), models.join(","));
 
   // Chat.
   await page.fill(".composer textarea", "Hello there, how are you?");
@@ -333,7 +333,7 @@ async function run(viewport) {
   check("thinking shown", await page.isVisible(".msg.model details.thinking"));
   check("chat in sidebar with title", (await page.textContent(".conv.active .conv-title")).includes("Hello there"));
   const req = await page.evaluate(() => __db.lastRequest);
-  check("model and date sent", req.options.model.endsWith("::llama-3.3-70b-versatile") && req.now.length > 8, JSON.stringify(req.options));
+  check("model and date sent", req.options.model.endsWith("::openai/gpt-oss-120b") && req.now.length > 8, JSON.stringify(req.options));
   check("persona/instructions saved", await page.evaluate(() => __db.settings.systemPrompt === "Answer briefly."));
   check("input cleared", (await page.inputValue(".composer textarea")) === "");
 
@@ -619,7 +619,7 @@ async function run(viewport) {
   await page.waitForSelector(".send-btn:not(.stop)");
   await page.waitForTimeout(300);
   check("on-device chat keeps its first words", !(await page.evaluate(() => __db.calls.includes("td_conversation_title"))) || (await page.isVisible(".conv.active >> text=Hi, please name")));
-  const cloud = await page.evaluate(() => [...document.querySelectorAll(".model-picker option")].map((o) => o.value).find((v) => v.includes("llama-3.3")));
+  const cloud = await page.evaluate(() => [...document.querySelectorAll(".model-picker option")].map((o) => o.value).find((v) => v.includes("gpt-oss-120b")));
   const deviceModel = await page.evaluate(() => __db.settings.selectedModel);
   await page.selectOption(".model-picker", cloud);
   await page.click(".btn-new");
@@ -825,6 +825,27 @@ async function run(viewport) {
   await page.tap(".earlier-btn");
   await page.waitForFunction(() => document.querySelectorAll(".msg").length === 80);
   check("earlier messages on request", true);
+  // While an answer is written: it is followed, unless the reader scrolls up.
+  const end = () => page.evaluate(() => { const c = document.querySelector(".chat"); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); });
+  await page.fill(".composer textarea", "slow please");
+  await page.click(".send-btn");
+  await page.waitForSelector(".msg.live .thinking");
+  await page.waitForTimeout(400);
+  check("a sent message goes to the end", (await end()) < 8, String(await end()));
+  await page.waitForFunction(() => /word3/.test(document.querySelector(".msg.live .md")?.textContent ?? ""));
+  check("thinking folds away when the answer starts", !(await page.$eval(".msg.live .thinking", (e) => e.open)));
+  await page.click(".msg.live .thinking summary");
+  await page.waitForTimeout(500);
+  check("thinking can be opened while the answer is written", await page.$eval(".msg.live .thinking", (e) => e.open));
+  await page.evaluate(() => { document.querySelector(".chat").scrollTop -= 700; });
+  await page.waitForTimeout(100);
+  // Where the text in the middle of the screen is.
+  const spot = () => page.evaluate(() => { window.__spot ??= [...document.querySelectorAll(".msg")].find((m) => { const r = m.getBoundingClientRect(); return r.top < 400 && r.bottom > 300; }); return [Math.round(window.__spot.getBoundingClientRect().top), window.__spot.isConnected]; });
+  const top = await spot();
+  await page.waitForFunction(() => !document.querySelector(".msg.live"));
+  await page.waitForTimeout(300);
+  const after = await spot();
+  check("reading further up isn't interrupted when the answer ends", after[1] && Math.abs(after[0] - top[0]) < 6, `${top} -> ${after}`);
   await page.click(".menu-btn");
   await page.click(".side-link >> text=Characters");
   await page.click(".char-card >> text=Sora");
