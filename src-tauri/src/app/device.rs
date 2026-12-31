@@ -98,6 +98,8 @@ pub async fn run(app: &AppHandle, phone: bool, job: DeviceJob, mut cancel: watch
         top_k: Some(40),
         repeat_penalty: Some(1.1),
         no_think: if m.thinks { Some(!think) } else { None },
+        // Without a chat this is a job on the side (learning facts).
+        aside: messages.is_empty(),
     };
     let splitter = Arc::new(Mutex::new(ThinkSplitter::new()));
     let got_text = Arc::new(std::sync::atomic::AtomicBool::new(false));

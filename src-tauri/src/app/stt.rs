@@ -48,10 +48,26 @@ pub async fn td_transcribe(app: AppHandle, audio: String, model: String, languag
         }
         let (_, l) = g.as_mut().ok_or("Voice model not loaded.")?;
         let cancelled = || EPOCH.load(std::sync::atomic::Ordering::SeqCst) != epoch;
-        stt_core::transcribe(l, &pcm, &language, &cancelled)
+        let text = stt_core::transcribe(l, &pcm, &language, &cancelled);
+        drop(g);
+        free_later();
+        text
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Frees the voice model when it hasn't been used for a few minutes.
+fn free_later() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static USES: AtomicU64 = AtomicU64::new(0);
+    let use_nr = USES.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4 * 60));
+        if USES.load(Ordering::SeqCst) == use_nr {
+            td_stt_unload();
+        }
+    });
 }
 
 /// Stops a running transcription.
