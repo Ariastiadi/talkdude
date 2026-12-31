@@ -773,18 +773,35 @@ fn Chat() -> impl IntoView {
     let c = ctx();
     let scroller: NodeRef<html::Div> = NodeRef::new();
 
-    // Keep the newest text in view while it streams, unless the user scrolled up.
-    Effect::new(move |_| {
-        let _n = c.messages.with(|m| m.len());
-        let _t = c.live.with(|l| l.as_ref().map(|l| l.text.len() + l.thinking.len()));
-        if let Some(el) = scroller.get_untracked() {
-            let near = el.scroll_height() - el.scroll_top() - el.client_height() < 160;
-            if near || c.live.with_untracked(|l| l.as_ref().map(|l| l.text.is_empty()).unwrap_or(true)) {
-                // After the new messages are laid out (twice: messages off screen only get
-                // their real height once they come into view).
-                to_bottom_later(el, 2);
-            }
+    // The view follows the newest text until the user scrolls up, and again once back at the end.
+    let following = StoredValue::new(true);
+    let last_top = StoredValue::new(0);
+    let on_scroll = move |_| {
+        let Some(el) = scroller.get_untracked() else { return };
+        let (top, left) = (el.scroll_top(), el.scroll_height() - el.scroll_top() - el.client_height());
+        if left <= 40 {
+            following.set_value(left <= 4 || top >= last_top.get_value());
+        } else if top < last_top.get_value() {
+            following.set_value(false);
         }
+        last_top.set_value(top);
+    };
+    Effect::new(move |prev: Option<(Option<String>, usize)>| {
+        let chat = c.current.get();
+        let (n, from_user) = c.messages.with(|m| (m.len(), m.last().is_some_and(|x| x.role == Role::User)));
+        c.live.with(|_| ());
+        let (old_chat, old_n) = prev.unwrap_or((None, 0));
+        // Opening a chat or sending a message always goes to the end.
+        let jump = old_n == 0 || old_chat != chat || (from_user && n != old_n);
+        if jump {
+            following.set_value(true);
+        }
+        if let Some(el) = scroller.get_untracked().filter(|_| following.get_value()) {
+            // After the new messages are laid out (twice: messages off screen only get
+            // their real height once they come into view).
+            to_bottom_later(el, 2, following, jump);
+        }
+        (chat, n)
     });
 
     // Links in answers open in the browser, never inside the app; code blocks have Copy and Run.
@@ -841,41 +858,8 @@ fn Chat() -> impl IntoView {
         }
     };
 
-    let live_view = move || {
-        c.live.get().filter(|l| Some(&l.conversation_id) == c.current.get().as_ref() || l.conversation_id.is_empty()).map(|l| {
-            // "[[remember: …]]" is for the app, not for reading.
-            let shown = match l.text.find("[[") {
-                Some(i) if l.text[i..].to_ascii_lowercase().trim_start_matches('[').trim_start().starts_with("remember")
-                    || l.text[i..].to_ascii_lowercase().trim_start_matches('[').trim_start().starts_with("ingat") => &l.text[..i],
-                _ => l.text.as_str(),
-            };
-            let html = markdown::render(shown);
-            view! {
-                <div class="msg model live">
-                    {(!l.thinking.is_empty()).then(|| view! {
-                        <details class="thinking" open=l.text.is_empty()><summary>"Thinking…"</summary><div class="thinking-text">{l.thinking.clone()}</div></details>
-                    })}
-                    {l.notice.clone().map(|n| view! { <div class="msg-notice">{n}</div> })}
-                    {if l.text.is_empty() && l.thinking.is_empty() && l.images.is_empty() {
-                        view! {
-                            <div class="typing-row">
-                                <div class="typing" aria-label="Writing"><span></span><span></span><span></span></div>
-                                {l.status.clone().map(|s| view! { <span class="status-text">{s}</span> })}
-                            </div>
-                        }.into_any()
-                    } else {
-                        view! { <div class="md" inner_html=html></div> }.into_any()
-                    }}
-                    {(!l.images.is_empty()).then(|| generated_images(l.images.clone()))}
-                    {sources_view(l.sources.clone())}
-                    {l.error.clone().map(|e| view! { <div class="msg-error" role="alert">{e}</div> })}
-                </div>
-            }
-        })
-    };
-
     view! {
-        <div class="chat" node_ref=scroller on:click=on_click>
+        <div class="chat" node_ref=scroller on:click=on_click on:scroll=on_scroll>
             <div class="chat-inner">
                 <Show when=move || c.messages.with(|m| m.is_empty()) && !c.busy_here()>
                     <Welcome />
@@ -889,22 +873,82 @@ fn Chat() -> impl IntoView {
                 <For each=move || rows.get() key=|r| r.0.clone() let((_, m, last, lu))>
                     <Bubble m=m last=last last_user=lu />
                 </For>
-                {live_view}
+                <Show when=move || c.busy_here()>
+                    <LiveBubble />
+                </Show>
             </div>
         </div>
     }
 }
 
-/// Scrolls to the newest message on the next frame(s).
-fn to_bottom_later(el: web_sys::HtmlDivElement, frames: u32) {
+/// Scrolls to the newest message on the next frame(s), unless the user scrolls up meanwhile.
+fn to_bottom_later(el: web_sys::HtmlDivElement, frames: u32, following: StoredValue<bool>, jump: bool) {
     let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
+        if !jump && !following.try_get_value().unwrap_or(false) {
+            return;
+        }
         el.set_scroll_top(el.scroll_height());
         if frames > 1 {
-            to_bottom_later(el, frames - 1);
+            to_bottom_later(el, frames - 1, following, jump);
         }
     });
     if let Some(w) = web_sys::window() {
         let _ = w.request_animation_frame(cb.unchecked_ref());
+    }
+}
+
+/// The answer being written. Each part is drawn again only when that part changes.
+#[component]
+fn LiveBubble() -> impl IntoView {
+    let c = ctx();
+    fn part<T: PartialEq + Send + Sync + Default + 'static>(c: Ctx, f: fn(&state::Live) -> T) -> Memo<T> {
+        Memo::new(move |_| c.live.with(|l| l.as_ref().map(f).unwrap_or_default()))
+    }
+    let has_thinking = part(c, |l| !l.thinking.is_empty());
+    let has_text = part(c, |l| !l.text.is_empty());
+    let waiting = part(c, |l| l.text.is_empty() && l.thinking.is_empty() && l.images.is_empty());
+    let status = part(c, |l| l.status.clone());
+    let notice = part(c, |l| l.notice.clone());
+    let error = part(c, |l| l.error.clone());
+    let sources = part(c, |l| l.sources.clone());
+    let images = part(c, |l| l.images.len());
+    // The thinking folds away when the answer starts; the user can open it again.
+    let open = RwSignal::new(true);
+    Effect::new(move |_| {
+        if has_text.get() {
+            open.set(false);
+        }
+    });
+    let html = move || {
+        c.live.with(|l| {
+            let text = l.as_ref().map(|l| l.text.as_str()).unwrap_or("");
+            // "[[remember: …]]" is for the app, not for reading.
+            let tag = text.find("[[").filter(|i| {
+                let t = text[*i..].trim_start_matches('[').trim_start().to_ascii_lowercase();
+                t.starts_with("remember") || t.starts_with("ingat")
+            });
+            markdown::render(tag.map(|i| &text[..i]).unwrap_or(text))
+        })
+    };
+    view! {
+        <div class="msg model live">
+            <Show when=move || has_thinking.get()>
+                <details class="thinking" prop:open=move || open.get()>
+                    <summary>"Thinking…"</summary>
+                    <div class="thinking-text">{move || c.live.with(|l| l.as_ref().map(|l| l.thinking.clone()).unwrap_or_default())}</div>
+                </details>
+            </Show>
+            {move || notice.get().map(|n| view! { <div class="msg-notice">{n}</div> })}
+            <Show when=move || waiting.get() fallback=move || view! { <div class="md" inner_html=html></div> }>
+                <div class="typing-row">
+                    <div class="typing" aria-label="Writing"><span></span><span></span><span></span></div>
+                    {move || status.get().map(|s| view! { <span class="status-text">{s}</span> })}
+                </div>
+            </Show>
+            {move || (images.get() > 0).then(|| generated_images(c.live.with_untracked(|l| l.as_ref().map(|l| l.images.clone()).unwrap_or_default())))}
+            {move || sources_view(sources.get())}
+            {move || error.get().map(|e| view! { <div class="msg-error" role="alert">{e}</div> })}
+        </div>
     }
 }
 
@@ -1302,9 +1346,13 @@ fn AiSetup() -> impl IntoView {
         spawn_local(async move {
             match bridge::provider_save(&prov, Some(k)).await {
                 Ok(saved) => match bridge::provider_models(&saved.id, false).await {
-                    Ok(_) => {
+                    Ok(list) => {
+                        // Only the models this key really has.
+                        let mut saved = saved;
+                        saved.models = talkdude_core::models::refreshed(&saved.models, &list);
+                        let _ = bridge::provider_save(&saved, None).await;
                         c.reload_providers();
-                        c.set_model(talkdude_core::make_model_id(&saved.id, &prov.models[0]));
+                        c.set_model(talkdude_core::make_model_id(&saved.id, &saved.models[0]));
                         status.set(None);
                         c.notify("Gemini is ready. Say hi!");
                     }

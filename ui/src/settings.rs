@@ -150,25 +150,31 @@ fn Providers() -> impl IntoView {
                         }
                     });
                     c.reload_providers();
-                    if then_fetch {
+                    // A new provider is always checked: a wrong key or an old model shows up now, not in a chat.
+                    if then_fetch || (d.id.is_empty() && p.has_key) {
                         let free_only = d.preset == "openrouter-free" || d.name.to_lowercase().contains("free models");
                         match bridge::provider_models(&id, free_only).await {
                             Ok(list) if list.is_empty() => status.set(Some((true, "Connected, but the list of models was empty.".into()))),
                             Ok(list) => {
-                                let n = list.len();
-                                let keep_existing = draft.with_untracked(|x| x.as_ref().map(|x| x.models.trim().to_string()).unwrap_or_default());
-                                // Keep the user's picks; add the list only when they had none.
-                                if keep_existing.is_empty() {
-                                    let picked: Vec<String> = list.into_iter().take(30).collect();
-                                    draft.update(|x| if let Some(x) = x { x.models = picked.join("\n") });
+                                let saved = p.models.clone();
+                                let models = talkdude_core::models::refreshed(&saved, &list);
+                                let gone: Vec<String> = saved.iter().filter(|m| !models.contains(m)).cloned().collect();
+                                if models != saved {
+                                    draft.update(|x| if let Some(x) = x { x.models = models.join("\n") });
                                     if let Some(d2) = draft.get_untracked() {
                                         let _ = bridge::provider_save(&d2.to_provider(), None).await;
                                         c.reload_providers();
                                     }
-                                    status.set(Some((true, format!("Connected. Added {} of {n} models.", n.min(30)))));
-                                } else {
-                                    status.set(Some((true, format!("Connected. {n} models available: {}", list.iter().take(12).cloned().collect::<Vec<_>>().join(", ")))));
                                 }
+                                let mut msg = format!("Connected. {} models available.", list.len());
+                                if !gone.is_empty() {
+                                    msg += &format!(" No longer offered, so replaced: {}.", gone.join(", "));
+                                }
+                                let others: Vec<String> = talkdude_core::models::recommended(&list, 12).into_iter().filter(|m| !models.contains(m)).collect();
+                                if !others.is_empty() {
+                                    msg += &format!(" You can also add: {}.", others.join(", "));
+                                }
+                                status.set(Some((true, msg)));
                             }
                             Err(e) => status.set(Some((false, e))),
                         }
@@ -247,7 +253,7 @@ fn Providers() -> impl IntoView {
                     <label class="radio">
                         <input type="checkbox" prop:checked=move || c.settings.with(|s| s.fallback)
                             on:change=move |ev| { let on = event_target_checked(&ev); c.settings.update(|s| s.fallback = on); c.save_settings(); } />
-                        "Use another model when one hits its limit"
+                        "Use another model when one doesn't answer"
                     </label>
                     <label class="radio">
                         <input type="checkbox" prop:checked=move || !c.settings.with(|s| s.safety_off)

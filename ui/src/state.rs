@@ -101,6 +101,9 @@ pub struct Ctx {
     /// The open chat's pinned memories panel.
     pub pins_open: RwSignal<bool>,
     run_counter: RwSignal<u64>,
+    /// Memos, so the buttons under every message aren't checked again with each new word.
+    is_busy: Memo<bool>,
+    is_busy_here: Memo<bool>,
 }
 
 /// "1 chat", "3 chats".
@@ -119,7 +122,14 @@ fn now_text() -> String {
 
 impl Ctx {
     pub fn new() -> Ctx {
+        let live: RwSignal<Option<Live>> = RwSignal::new(None);
+        let current: RwSignal<Option<String>> = RwSignal::new(None);
         Ctx {
+            is_busy: Memo::new(move |_| live.with(|l| l.is_some())),
+            is_busy_here: Memo::new(move |_| {
+                let cur = current.get();
+                live.with(|l| l.as_ref().map(|l| l.conversation_id.is_empty() || Some(&l.conversation_id) == cur.as_ref()).unwrap_or(false))
+            }),
             providers: RwSignal::new(vec![]),
             device: RwSignal::new(vec![]),
             settings: RwSignal::new(Settings::default()),
@@ -127,9 +137,9 @@ impl Ctx {
             characters: RwSignal::new(vec![]),
             conversations: RwSignal::new(vec![]),
             search: RwSignal::new(String::new()),
-            current: RwSignal::new(None),
+            current,
             messages: RwSignal::new(vec![]),
-            live: RwSignal::new(None),
+            live,
             attachments: RwSignal::new(vec![]),
             downloads: RwSignal::new(HashMap::new()),
             settings_open: RwSignal::new(false),
@@ -368,8 +378,11 @@ impl Ctx {
     fn fix_selected_model(&self) {
         let sel = self.settings.with_untracked(|s| s.selected_model.clone());
         if !self.model_exists(&sel) {
-            if let Some((first, _, _)) = self.model_choices().into_iter().next() {
-                self.set_model(first);
+            let choices = self.model_choices();
+            // The same provider first (its old model may have been retired).
+            let same = split_model_id(&sel).and_then(|(p, _)| choices.iter().find(|(id, _, _)| split_model_id(id).is_some_and(|(q, _)| q == p)));
+            if let Some((id, _, _)) = same.or_else(|| choices.first()).cloned() {
+                self.set_model(id);
             }
         }
     }
@@ -651,13 +664,12 @@ impl Ctx {
 
     /// Some answer is being written (in any chat).
     pub fn busy(&self) -> bool {
-        self.live.with(|l| l.is_some())
+        self.is_busy.get()
     }
 
     /// An answer is being written in the chat on screen.
     pub fn busy_here(&self) -> bool {
-        let cur = self.current.get();
-        self.live.with(|l| l.as_ref().map(|l| l.conversation_id.is_empty() || Some(&l.conversation_id) == cur.as_ref()).unwrap_or(false))
+        self.is_busy_here.get()
     }
 
     fn ready_model(&self) -> Option<String> {
@@ -936,12 +948,18 @@ impl Ctx {
                 });
             }
         };
+        // Another model stepped in: the provider's list of models may have changed.
+        let switched = std::rc::Rc::new(std::cell::Cell::new(false));
+        let switched_after = switched.clone();
         let on_event = {
             let pending = pending.clone();
             let flush = flush.clone();
             move |ev: StreamEvent| {
                 if let StreamEvent::Memory(m) = &ev {
                     me.notify(m.clone());
+                }
+                if matches!(ev, StreamEvent::Notice(_)) {
+                    switched.set(true);
                 }
                 let first_text = matches!(ev, StreamEvent::Text(_) | StreamEvent::Thinking(_)) && live.with_untracked(|l| l.as_ref().map(|l| l.text.is_empty() && l.thinking.is_empty()).unwrap_or(false)) && pending.borrow().is_empty();
                 pending.borrow_mut().push(ev);
@@ -959,6 +977,9 @@ impl Ctx {
         };
         let result = bridge::chat(&cid, &options, &now_text(), on_event).await;
         flush();
+        if switched_after.get() {
+            self.reload_providers();
+        }
         let still_here = self.current.get_untracked().as_deref() == Some(cid.as_str());
         match result {
             Ok(Some(m)) => {

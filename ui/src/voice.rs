@@ -53,6 +53,7 @@ async fn run_loop(c: Ctx, run: u64) {
         // 1. Listen until the user stops talking (or taps).
         c.voice_phase.set(Phase::Listening);
         c.voice_level.set(0.0);
+        c.voice_tap.set(false);
         let state = std::rc::Rc::new(std::cell::RefCell::new(Detector::default()));
         let s2 = state.clone();
         let level = c.voice_level;
