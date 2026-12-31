@@ -1,0 +1,6 @@
+- Free AI works again: retired Groq, Gemini and OpenRouter models are replaced automatically.
+- Another model answers when one is busy, out of quota or gone.
+- Chats too long for a free plan are shortened instead of refused.
+- Fixed: on-device AI failed on the message after a picture.
+- On-device AI uses less memory and stays quick in long chats.
+- Fixed: the screen jumped to the end while you were reading.
