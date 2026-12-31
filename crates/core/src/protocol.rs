@@ -223,6 +223,10 @@ pub fn build_request(
             if !opts.plain {
                 body["stream_options"] = json!({ "include_usage": true });
             }
+            // GLM thinks before every answer unless told not to.
+            if base.contains("api.z.ai") && !opts.plain {
+                body["thinking"] = json!({ "type": if opts.think { "enabled" } else { "disabled" } });
+            }
             if let Some(m) = max_tokens {
                 body[token_limit_key(model)] = json!(m);
             }
@@ -626,7 +630,7 @@ pub fn refusal(status: u16, body: &str) -> Refusal {
         || any(&["user location is not supported", "organization has been restricted", "has not been used in project", "service_disabled", "reported as leaked", "api key not valid", "invalid api key", "api_key_invalid", "incorrect api key"])
     {
         Refusal::Key
-    } else if status == 402 || any(&["free-models-per", "insufficient balance", "key limit exceeded"]) {
+    } else if status == 402 || any(&["free-models-per", "promotion_model_limit", "insufficient balance", "key limit exceeded"]) {
         Refusal::Limit { account: true }
     } else if status == 413 || (status != 429 && any(&["context length", "context_length", "maximum context", "request too large", "too many tokens", "reduce the length", "input token count", "prompt is too long"])) {
         Refusal::TooLong
@@ -673,6 +677,9 @@ pub fn friendly_http_error(status: u16, body: &str, provider_name: &str) -> Stri
     }
     if lower.contains("free-models-per-day") {
         return format!("{provider_name}: today's free messages are used up. New ones come at 00:00 UTC.");
+    }
+    if lower.contains("promotion_model_limit") {
+        return format!("{provider_name}: the free messages for your connection are used up for now. Try again later.");
     }
     match refusal(status, body) {
         Refusal::Key if status == 401 || status == 400 => format!("{provider_name}: invalid API key. Check it in Settings."),

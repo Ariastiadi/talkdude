@@ -5,7 +5,7 @@
 const NOT_CHAT: &[&str] = &[
     "whisper", "tts", "orpheus", "guard", "embed", "rerank", "moderation", "image", "imagen", "dall-e", "veo", "sora", "lyria",
     "audio", "realtime", "transcribe", "speech", "ocr", "toolcall", "aqa", "live", "robotics", "computer-use", "deep-research",
-    "nano-banana", "parakeet", "davinci", "babbage", "-instruct-0914",
+    "nano-banana", "parakeet", "davinci", "babbage", "-instruct-0914", "bge-", "diffusion", "olala",
 ];
 
 pub fn can_chat(id: &str) -> bool {
@@ -13,16 +13,16 @@ pub fn can_chat(id: &str) -> bool {
     !NOT_CHAT.iter().any(|w| id.contains(w))
 }
 
-/// OpenRouter's free models, and its router that picks one of them.
+/// Free models of OpenRouter, Kilo (and their routers that pick one) and Z.ai.
 pub fn is_free_id(id: &str) -> bool {
-    id.ends_with(":free") || id == "openrouter/free"
+    id.ends_with(":free") || matches!(id, "openrouter/free" | "kilo-auto/free" | "glm-4.7-flash" | "glm-4.5-flash" | "glm-4.6v-flash")
 }
 
 /// Lower is better: quick, roomy and dependable models first.
 fn rank(id: &str) -> u8 {
     let id = id.to_ascii_lowercase();
     let has = |w: &str| id.contains(w);
-    if id == "openrouter/free" {
+    if id == "openrouter/free" || id == "kilo-auto/free" {
         0
     } else if has("gemini-1") || has("gemini-2") {
         9
@@ -116,6 +116,14 @@ mod tests {
         let best = recommended(&now, 5);
         assert_eq!(best, v(&["openrouter/free", "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free"]));
         assert!(refreshed(&v(&["meta-llama/llama-3.3-70b-instruct:free"]), &now).contains(&"openrouter/free".to_string()));
+    }
+
+    #[test]
+    fn servers_without_a_key() {
+        let ovh = v(&["bge-m3", "Olala-v1.0-translate", "Qwen3Guard-Gen-8B", "stable-diffusion-xl-base-v10", "whisper-large-v3-turbo", "Mistral-Small-3.2-24B-Instruct-2506", "Qwen3.5-9B", "Qwen3.8-27B", "gpt-oss-20b", "gpt-oss-120b"]);
+        assert_eq!(recommended(&ovh, 4), v(&["gpt-oss-120b", "Qwen3.8-27B", "Qwen3.5-9B", "gpt-oss-20b"]));
+        assert_eq!(recommended(&v(&["google/gemma-4-26b-a4b-it:free", "openrouter/free", "kilo-auto/free"]), 3), v(&["openrouter/free", "kilo-auto/free", "google/gemma-4-26b-a4b-it:free"]));
+        assert!(is_free_id("glm-4.7-flash") && !is_free_id("glm-5.3-flash") && !is_free_id("glm-4.7-flashx"));
     }
 
     #[test]

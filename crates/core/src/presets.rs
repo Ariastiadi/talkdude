@@ -13,11 +13,44 @@ pub struct Preset {
     /// Where to get a key.
     pub key_url: &'static str,
     pub free: bool,
-    /// Ollama runs on this computer and needs no key.
+    /// Ollama runs on this computer; OVHcloud and Kilo answer without an account.
     pub needs_key: bool,
+    /// What to know before using it.
+    pub note: &'static str,
+}
+
+/// Servers on the internet that answer without a key (their free models, a few messages a minute).
+const KEYLESS_HOSTS: &[&str] = &["oai.endpoints.kepler.ai.cloud.ovh.net", "ai-gateway.kilo.ai", "api.kilo.ai"];
+
+/// True for a provider that needs no key although it is on the internet.
+pub fn keyless(base_url: &str) -> bool {
+    let host = base_url.trim().strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
+    KEYLESS_HOSTS.contains(&host.to_ascii_lowercase().as_str())
 }
 
 pub const PRESETS: &[Preset] = &[
+    Preset {
+        key: "ovh",
+        name: "OVHcloud (free, no key)",
+        kind: ProviderKind::Openai,
+        base_url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+        models: &["gpt-oss-120b", "Qwen3.8-27B", "Qwen3.5-397B-A17B", "Qwen3.5-9B", "gpt-oss-20b"],
+        key_url: "",
+        free: true,
+        needs_key: false,
+        note: "No account needed. OVHcloud, a French company, says it doesn't store what you send. Each model takes 2 messages a minute, so talkdude takes turns between them.",
+    },
+    Preset {
+        key: "kilo",
+        name: "Kilo (free, no key)",
+        kind: ProviderKind::Openai,
+        base_url: "https://ai-gateway.kilo.ai/api/v1",
+        models: &["kilo-auto/free", "google/gemma-4-26b-a4b-it:free", "openrouter/free"],
+        key_url: "",
+        free: true,
+        needs_key: false,
+        note: "No account needed. The companies behind these free models may keep what you send and use it to improve their services: don't share anything private.",
+    },
     Preset {
         key: "gemini",
         name: "Google Gemini (free tier)",
@@ -27,6 +60,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://aistudio.google.com/apikey",
         free: true,
         needs_key: true,
+        note: "",
     },
     Preset {
         key: "openrouter-free",
@@ -38,6 +72,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://openrouter.ai/keys",
         free: true,
         needs_key: true,
+        note: "",
     },
     Preset {
         key: "groq",
@@ -48,6 +83,19 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://console.groq.com/keys",
         free: true,
         needs_key: true,
+        note: "",
+    },
+    Preset {
+        key: "zai",
+        name: "Z.ai GLM (free models)",
+        kind: ProviderKind::Openai,
+        base_url: "https://api.z.ai/api/paas/v4",
+        // Its other models cost money, also those with similar names.
+        models: &["glm-4.7-flash", "glm-4.6v-flash"],
+        key_url: "https://z.ai/manage-apikey/apikey-list",
+        free: true,
+        needs_key: true,
+        note: "",
     },
     Preset {
         key: "ollama",
@@ -58,6 +106,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://ollama.com/download",
         free: true,
         needs_key: false,
+        note: "",
     },
     Preset {
         key: "openai",
@@ -68,6 +117,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://platform.openai.com/api-keys",
         free: false,
         needs_key: true,
+        note: "",
     },
     Preset {
         key: "anthropic",
@@ -78,6 +128,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://console.anthropic.com/settings/keys",
         free: false,
         needs_key: true,
+        note: "",
     },
     Preset {
         key: "deepseek",
@@ -88,6 +139,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://platform.deepseek.com/api_keys",
         free: false,
         needs_key: true,
+        note: "",
     },
     Preset {
         key: "mistral",
@@ -98,6 +150,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://console.mistral.ai/api-keys",
         free: false,
         needs_key: true,
+        note: "",
     },
     Preset {
         key: "openrouter",
@@ -108,6 +161,7 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://openrouter.ai/keys",
         free: false,
         needs_key: true,
+        note: "",
     },
     Preset {
         key: "custom",
@@ -118,9 +172,24 @@ pub const PRESETS: &[Preset] = &[
         key_url: "",
         free: false,
         needs_key: true,
+        note: "",
     },
 ];
 
 pub fn preset(key: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.key == key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_known_servers_need_no_key() {
+        for p in PRESETS.iter().filter(|p| p.base_url.starts_with("https://")) {
+            assert_eq!(keyless(p.base_url), !p.needs_key, "{}", p.key);
+        }
+        assert!(!keyless("https://ai-gateway.kilo.ai.example.com/v1"));
+        assert!(!keyless("http://ai-gateway.kilo.ai/api/v1"));
+    }
 }
