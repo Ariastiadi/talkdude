@@ -23,16 +23,14 @@
 
 There is no account and no talkdude server. Chats are stored on your device. The whole app, screen included, is written in Rust.
 
-## New in 2.0.7
+## New in 2.0.8
 
-- The on-device AI keeps the chat in memory, so it no longer reads the whole chat again before every answer. 64-bit Android phones use faster processor instructions.
-- Long answers, long chats and typing are smoother on slow phones. A chat opens with its newest 40 messages; the earlier ones load when you ask.
-- Web search reads pages at the same time instead of one after another.
-- The AI's default style is shorter and more direct.
-- Fixed: a blank screen on phones with an old Android System WebView (80 to 96).
-- Fixed: tapping a chat in the list on a phone sometimes did nothing.
-- Fixed: Stop now ends a big Gemini upload at once.
-- Fixed: a chat could open in the middle instead of at its newest message.
+- Free AI works again. Groq and OpenRouter had retired the models talkdude used; it now checks each provider's own list and replaces retired models by itself.
+- When a model is busy, out of quota or gone, another one of yours answers, and the on-device model steps in last.
+- Chats too long for a free plan are shortened instead of refused.
+- Fixed: the on-device AI failed on the message after a picture.
+- On-device AI: long chats no longer slow down, and memory is given back when you stop chatting.
+- Reading further up is no longer interrupted when an answer ends, and "Thinking" can be opened while it is being written.
 
 Older versions: [changelogs](fastlane/metadata/android/en-US/changelogs).
 
@@ -41,7 +39,7 @@ Older versions: [changelogs](fastlane/metadata/android/en-US/changelogs).
 **AI**
 
 - On-device models, no key needed: Qwen 3.5 (0.8B, 2B, 4B), Qwen 2.5 (0.5B, 1.5B) and Llama 3.2 1B. Qwen 3.5 can also read pictures.
-- Your own key for Gemini, Claude, OpenAI, Groq, OpenRouter, DeepSeek, Mistral, Ollama or any OpenAI-compatible server. If a model hits its limit, another one of yours answers.
+- Your own key for Gemini, Claude, OpenAI, Groq, OpenRouter, DeepSeek, Mistral, Ollama or any OpenAI-compatible server. If a model is busy, out of quota or retired, another one of yours answers.
 - Web search and link reading with every model, with sources listed. Search, thinking and Gemini code execution are switched on per chat.
 
 **Chats**
