@@ -38,9 +38,14 @@ pub fn check_base_url(raw: &str) -> Result<String, String> {
     Ok(raw.trim().trim_end_matches('/').to_string())
 }
 
-/// Servers on this device or the home network (like Ollama) need no key.
+/// Servers on this device or the home network (like Ollama) need no key, and a few on the internet.
 pub fn needs_key(p: &Provider) -> bool {
-    !(p.kind == ProviderKind::Openai && check_base_url(&p.base_url).map(|u| u.starts_with("http://")).unwrap_or(false))
+    !(p.kind == ProviderKind::Openai && (keyless(p) || check_base_url(&p.base_url).map(|u| u.starts_with("http://")).unwrap_or(false)))
+}
+
+/// A free server on the internet without accounts: it counts messages per connection.
+pub fn keyless(p: &Provider) -> bool {
+    talkdude_core::presets::keyless(&p.base_url) || (cfg!(test) && p.id.starts_with("nokey"))
 }
 
 fn yes() -> bool {

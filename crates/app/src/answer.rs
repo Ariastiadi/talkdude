@@ -16,7 +16,7 @@ use talkdude_core::protocol::{gemini_searches, Refusal};
 use talkdude_core::{prompt, split_model_id, AnswerOptions, GenOptions, Image, Message, Provider, ProviderKind, Role, StreamEvent, Turn};
 
 use crate::host::{DeviceJob, Emit, Host};
-use crate::settings::{all_characters, load_settings, needs_key, Settings};
+use crate::settings::{all_characters, keyless, load_settings, needs_key, Settings};
 use crate::store::{new_id, now_ms, Store};
 use crate::App;
 
@@ -172,7 +172,8 @@ impl<H: Host> App<H> {
     fn backup_models(&self, p: &Provider, model: &str) -> VecDeque<Candidate> {
         let mut out = VecDeque::new();
         let key = self.host.secret(&p.id).unwrap_or_default();
-        for m in p.models.iter().filter(|m| m.as_str() != model).take(3) {
+        // Without a key every model has its own small limit: all of them take turns.
+        for m in p.models.iter().filter(|m| m.as_str() != model).take(if keyless(p) { 8 } else { 3 }) {
             out.push_back((p.clone(), m.clone(), key.clone()));
         }
         if let Ok(all) = self.with_store(|s| s.providers()) {
@@ -181,13 +182,29 @@ impl<H: Host> App<H> {
                 if k.is_empty() && needs_key(&o) {
                     continue;
                 }
-                for m in o.models.iter().take(2) {
+                for m in o.models.iter().take(if keyless(&o) { 4 } else { 2 }) {
                     out.push_back((o.clone(), m.clone(), k.clone()));
                 }
             }
         }
-        out.truncate(7);
+        // Those that hit their limit a moment ago come last.
+        out.make_contiguous().sort_by_key(|(p, m, _)| self.is_resting(&p.id, m));
+        out.truncate(10);
         out
+    }
+
+    fn is_resting(&self, provider: &str, model: &str) -> bool {
+        let Ok(mut r) = self.resting.lock() else { return false };
+        let now = now_ms();
+        r.retain(|_, until| *until > now);
+        r.keys().any(|(p, m)| p == provider && (m.is_empty() || m == model))
+    }
+
+    /// Leaves a model (or, with an empty name, the whole provider) alone for a while.
+    fn rest(&self, provider: &str, model: &str, seconds: u64) {
+        if let Ok(mut r) = self.resting.lock() {
+            r.insert((provider.into(), model.into()), now_ms() + seconds.clamp(5, 900) as i64 * 1000);
+        }
     }
 
     /// The on-device model that can stand in when no other AI answers.
@@ -497,8 +514,14 @@ impl<H: Host> App<H> {
                     let held = Arc::new(Mutex::new(None::<String>));
                     let (cp, cm, ck) = &current;
                     let ep = Endpoint { kind: cp.kind, name: &cp.name, base_url: &cp.base_url, api_key: ck };
-                    let emit = collector(collected.clone(), sink.clone(), Some(held.clone()));
-                    let out = net::stream_chat(&self.client, &ep, cm, &system, &turns, None, &gen, cancel.clone(), emit).await;
+                    // It hit its limit a moment ago and another one is free: no need to ask.
+                    let skip = self.is_resting(&cp.id, cm) && queue.iter().any(|q| !self.is_resting(&q.0.id, &q.1));
+                    let out = if skip {
+                        net::Outcome { refused: Some(Refusal::Limit { account: false }), ..Default::default() }
+                    } else {
+                        let emit = collector(collected.clone(), sink.clone(), Some(held.clone()));
+                        net::stream_chat(&self.client, &ep, cm, &system, &turns, None, &gen, cancel.clone(), emit).await
+                    };
                     let error = held.lock().ok().and_then(|mut h| h.take());
                     if *cancel.borrow() {
                         break;
@@ -518,12 +541,24 @@ impl<H: Host> App<H> {
                         g.1.clear();
                         g.2 = None;
                     }
+                    let no_key = ck.is_empty() && keyless(cp);
+                    // Without a key there is no wrong key: this model just isn't free any more.
+                    let (why, error) = match why {
+                        Refusal::Key if no_key => (Refusal::Gone, Some(format!("{}: {cm} is no longer free without a key.", cp.name))),
+                        w => (w, error),
+                    };
                     let reason = error.clone().unwrap_or_default();
                     first_error = first_error.or(error);
                     let (pid, failed) = (cp.id.clone(), cm.clone());
                     // Google's own search has a separate, small quota: the app searches instead.
                     let own_search = gen.web_search && matches!(why, Refusal::Limit { .. } | Refusal::Other);
                     if !own_search {
+                        if let Refusal::Limit { account } = why {
+                            if !skip {
+                                let wait = out.retry_after.unwrap_or(if account { 300 } else { 60 });
+                                self.rest(&pid, if account { "" } else { &failed }, wait);
+                            }
+                        }
                         tried.push(failed.clone());
                         if why == Refusal::Gone && !refreshed.contains(&pid) {
                             // Retired: take the models the provider has now.
@@ -570,13 +605,19 @@ impl<H: Host> App<H> {
                         if tried.len() > 1 {
                             e = format!("{e}\n\nAlso tried without luck: {}.", tried[1..].join(", "));
                         }
+                        let has_keyless = self.with_store(|s| s.providers()).map(|all| all.iter().any(keyless)).unwrap_or(true);
+                        if !has_keyless && matches!(why, Refusal::Key | Refusal::Limit { .. } | Refusal::Gone) {
+                            e += "\n\nSettings → AI providers also has free ones that need no key.";
+                        }
                         if let Ok(mut g) = collected.lock() {
                             g.2 = Some(e.clone());
                         }
                         send(StreamEvent::Error(e));
                         break;
                     };
-                    if !own_search {
+                    // Taking turns is how the ones without a key work: nothing to report.
+                    let turn = no_key && n.0.id == pid && matches!(why, Refusal::Limit { .. });
+                    if !own_search && !turn {
                         send(StreamEvent::Notice(match why {
                             Refusal::Limit { .. } => format!("{failed} hit its limit, so {} answered instead.", n.1),
                             Refusal::Gone => format!("{failed} is no longer offered, so {} answered instead.", n.1),
@@ -672,8 +713,10 @@ impl<H: Host> App<H> {
         };
 
         // 5. Learn durable facts about the user, in the background (normal chats only).
-        // OpenRouter's free plan has 50 messages a day: only clearly personal ones are worth one more.
-        let scarce = talkdude_core::models::is_free_id(split_model_id(&answered_by).map(|x| x.1).unwrap_or("")) && !memory::is_personal(&user_text);
+        // Free plans give few messages (OpenRouter 50 a day): only clearly personal ones are worth one more.
+        let (by, by_model) = split_model_id(&answered_by).unwrap_or_default();
+        let few = talkdude_core::models::is_free_id(by_model) || self.with_store(|s| s.provider(by)).ok().flatten().is_some_and(|p| keyless(&p));
+        let scarce = few && !memory::is_personal(&user_text);
         if ctx.settings.learning && !is_character && !was_command && !remembered && error.is_none() && !stopped && !scarce && memory::worth_learning(&user_text) {
             self.learn(conversation_id, answered_by, user_text);
         }

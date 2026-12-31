@@ -44,6 +44,9 @@ pub struct App<H: Host> {
     running: Mutex<HashMap<String, (u64, watch::Sender<bool>)>>,
     /// Big files on their way to Gemini, by upload id.
     uploads: Mutex<HashMap<String, Upload>>,
+    /// Models that hit their limit, and until when they are left alone: (provider, model), ms.
+    /// An empty model stands for all of the provider's.
+    resting: Mutex<HashMap<(String, String), i64>>,
 }
 
 struct Upload {
@@ -82,7 +85,7 @@ pub struct DeviceModelInfo {
 
 impl<H: Host> App<H> {
     pub fn new(store: Store, host: H) -> Self {
-        App { store: Mutex::new(store), host, client: net::client(), running: Mutex::new(HashMap::new()), uploads: Mutex::new(HashMap::new()) }
+        App { store: Mutex::new(store), host, client: net::client(), running: Mutex::new(HashMap::new()), uploads: Mutex::new(HashMap::new()), resting: Mutex::new(HashMap::new()) }
     }
 
     pub fn with_store<T>(&self, f: impl FnOnce(&Store) -> rusqlite::Result<T>) -> Result<T, String> {
@@ -151,6 +154,8 @@ impl<H: Host> App<H> {
             return Err(format!("{}: add an API key first.", p.name));
         }
         let ep = Endpoint { kind: p.kind, name: &p.name, base_url: &p.base_url, api_key: &key };
+        // Without a key Kilo only answers with its free models.
+        let free_only = free_only || (key.is_empty() && p.base_url.contains("kilo.ai"));
         net::list_models(&self.client, &ep, free_only).await
     }
 
@@ -159,7 +164,7 @@ impl<H: Host> App<H> {
     pub async fn provider_refresh(&self, id: &str) -> Option<Vec<String>> {
         let mut p = self.with_store(|s| s.provider(id)).ok()??;
         // Only free models saved: only free ones take their place.
-        let free_only = p.base_url.contains("openrouter.ai") && p.models.iter().all(|m| talkdude_core::models::is_free_id(m));
+        let free_only = (!p.models.is_empty() || p.base_url.contains("openrouter.ai")) && p.models.iter().all(|m| talkdude_core::models::is_free_id(m));
         let list = net::timeout(std::time::Duration::from_secs(15), self.provider_models(id, free_only)).await.ok()?.ok()?;
         let models = talkdude_core::models::refreshed(&p.models, &list);
         if models != p.models {
@@ -311,10 +316,10 @@ impl<H: Host> App<H> {
         if provider_id == DEVICE_PROVIDER_ID {
             return Err("On-device models keep the first words as the title.".into());
         }
-        if talkdude_core::models::is_free_id(model_name) {
-            return Err("A title isn't worth one of the 50 free messages a day.".into());
-        }
         let p = self.with_store(|s| s.provider(provider_id))?.ok_or("Provider not found.")?;
+        if talkdude_core::models::is_free_id(model_name) || settings::keyless(&p) {
+            return Err("A title isn't worth one of the few free messages.".into());
+        }
         let key = self.host.secret(&p.id).unwrap_or_default();
         if key.is_empty() && settings::needs_key(&p) {
             return Err("No key.".into());
@@ -749,7 +754,7 @@ mod tests {
 
     struct TestHost;
     impl Host for TestHost {
-        fn secret(&self, _: &str) -> Option<String> { Some("test".into()) }
+        fn secret(&self, id: &str) -> Option<String> { (!id.starts_with("nokey")).then(|| "test".into()) }
         fn set_secret(&self, _: &str, _: &str) -> Result<(), String> { Ok(()) }
         fn model_size(&self, _: &str) -> u64 { 0 }
         fn spawn(&self, _: impl Future<Output = ()> + Send + 'static) {}
@@ -834,15 +839,21 @@ mod tests {
             app.with_store(|s| s.save_provider(&p)).unwrap();
         }
         let c = app.conversation_create("t".into(), model.clone(), None).unwrap();
-        let hi = Message { id: String::new(), conversation_id: c.id.clone(), role: Role::User, text: "hi".into(), thinking: String::new(), images: vec![], error: None, created: 0, files: vec![], sources: vec![], variants: vec![], variant: 0, branch: String::new(), branch_index: 0, branch_count: 0 };
+        let (m, notices) = again(&app, &c.id, &model).await;
+        (app, m, notices)
+    }
+
+    /// One more message in a chat.
+    async fn again(app: &std::sync::Arc<App<TestHost>>, chat: &str, model: &str) -> (Message, Vec<String>) {
+        let hi = Message { id: String::new(), conversation_id: chat.into(), role: Role::User, text: "hi".into(), thinking: String::new(), images: vec![], error: None, created: 0, files: vec![], sources: vec![], variants: vec![], variant: 0, branch: String::new(), branch_index: 0, branch_count: 0 };
         app.message_add(hi).unwrap();
         let notices = std::sync::Arc::new(Mutex::new(Vec::new()));
         let n = notices.clone();
         let sink: Sink = std::sync::Arc::new(move |ev| if let talkdude_core::StreamEvent::Notice(t) = ev { n.lock().unwrap().push(t) });
-        let options = talkdude_core::AnswerOptions { model, web: false, think: false, replace: None };
-        let m = app.chat(c.id, options, None, sink).await.unwrap().unwrap();
+        let options = talkdude_core::AnswerOptions { model: model.into(), web: false, think: false, replace: None };
+        let m = app.chat(chat.into(), options, None, sink).await.unwrap().unwrap();
         let notices = notices.lock().unwrap().clone();
-        (app, m, notices)
+        (m, notices)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -873,7 +884,7 @@ mod tests {
         let b = fake_provider(|_, _| (402, r#"{"error":{"message":"Insufficient credits"}}"#.into()));
         let (_, m, _) = ask(vec![("a", a, vec!["x", "y"]), ("b", b, vec!["z"])]).await;
         let e = m.error.unwrap();
-        assert!(e.starts_with("a: invalid API key") && e.ends_with("Also tried without luck: z."), "{e}");
+        assert!(e.starts_with("a: invalid API key") && e.contains("Also tried without luck: z.") && e.ends_with("need no key."), "{e}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -882,5 +893,38 @@ mod tests {
         let base = fake_provider(move |_, _| if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { (503, "{}".into()) } else { says("ok now") });
         let (_, m, _) = ask(vec![("a", base, vec!["only"])]).await;
         assert_eq!((m.text.as_str(), m.error), ("ok now", None));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn models_without_a_key_take_turns() {
+        // Like OVHcloud: so many messages a minute for each model.
+        let asked = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        let base = fake_provider(move |_, model| {
+            let mut a = seen.lock().unwrap();
+            a.push(model.to_string());
+            if a.iter().filter(|m| *m == model).count() > 1 { (429, r#"{"message":"Too many requests"}"#.into()) } else { says(model) }
+        });
+        let (app, m, _) = ask(vec![("nokey", base, vec!["a", "b", "c", "d", "e"])]).await;
+        assert_eq!(m.text, "a");
+        for want in ["b", "c", "d", "e"] {
+            let (m, notices) = again(&app, &m.conversation_id, "nokey::a").await;
+            assert_eq!((m.text.as_str(), m.error), (want, None));
+            assert!(notices.is_empty(), "changing between them is normal: {notices:?}");
+        }
+        // Each model that hit its limit was asked once more, then left alone.
+        assert_eq!(*asked.lock().unwrap(), ["a", "a", "b", "b", "c", "c", "d", "d", "e"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_model_that_now_wants_a_key_is_replaced() {
+        let base = fake_provider(|path, model| match (path, model) {
+            ("/v1/models", _) => (200, r#"{"data":[{"id":"new"}]}"#.into()),
+            (_, "new") => says("hello"),
+            _ => (401, r#"{"error":{"message":"Authentication required"}}"#.into()),
+        });
+        let (app, m, _) = ask(vec![("nokey", base, vec!["old"])]).await;
+        assert_eq!((m.text.as_str(), m.error), ("hello", None));
+        assert_eq!(app.providers().unwrap()[0].models, ["new"]);
     }
 }
