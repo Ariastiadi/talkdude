@@ -6,7 +6,7 @@
 
 <p align="center">
   An AI chat app for Android, Windows, Mac and Linux.<br/>
-  Runs a model on your device, or uses your own API key.
+  Runs a model on your device, uses free cloud AI without a key, or your own API key.
 </p>
 
 <p align="center">
@@ -23,14 +23,12 @@
 
 There is no account and no talkdude server. Chats are stored on your device. The whole app, screen included, is written in Rust.
 
-## New in 2.0.8
+## New in 2.0.9
 
-- Free AI works again. Groq and OpenRouter had retired the models talkdude used; it now checks each provider's own list and replaces retired models by itself.
-- When a model is busy, out of quota or gone, another one of yours answers, and the on-device model steps in last.
-- Chats too long for a free plan are shortened instead of refused.
-- Fixed: the on-device AI failed on the message after a picture.
-- On-device AI: long chats no longer slow down, and memory is given back when you stop chatting.
-- Reading further up is no longer interrupted when an answer ends, and "Thinking" can be opened while it is being written.
+- Free cloud AI without a key or an account: tap **Start now** on the first screen, or add OVHcloud or Kilo in Settings → AI providers.
+- OVHcloud takes 2 messages a minute per model, so talkdude takes turns between its models.
+- Z.ai's free GLM models can be added with a key.
+- A model that just hit its limit is left alone for a minute, so the next one answers right away.
 
 Older versions: [changelogs](fastlane/metadata/android/en-US/changelogs).
 
@@ -39,7 +37,8 @@ Older versions: [changelogs](fastlane/metadata/android/en-US/changelogs).
 **AI**
 
 - On-device models, no key needed: Qwen 3.5 (0.8B, 2B, 4B), Qwen 2.5 (0.5B, 1.5B) and Llama 3.2 1B. Qwen 3.5 can also read pictures.
-- Your own key for Gemini, Claude, OpenAI, Groq, OpenRouter, DeepSeek, Mistral, Ollama or any OpenAI-compatible server. If a model is busy, out of quota or retired, another one of yours answers.
+- Free cloud AI without a key: OVHcloud (says it doesn't store what you send) and Kilo (the companies behind its models may keep and use what you send).
+- Your own key for Gemini, Claude, OpenAI, Groq, OpenRouter, Z.ai, DeepSeek, Mistral, Ollama or any OpenAI-compatible server. If a model is busy, out of quota or retired, another one of yours answers.
 - Web search and link reading with every model, with sources listed. Search, thinking and Gemini code execution are switched on per chat.
 
 **Chats**

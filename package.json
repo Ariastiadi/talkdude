@@ -1,6 +1,6 @@
 {
   "name": "talkdude",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "private": true,
   "description": "AI chat for Android, Windows, Linux and macOS, on-device or with your own API key",
   "type": "module",
