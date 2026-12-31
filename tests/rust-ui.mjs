@@ -66,7 +66,7 @@ const mock = () => {
         return { ...p, hasKey: !!db.keys[p.id] };
       }
       case "td_provider_delete": db.providers = db.providers.filter((p) => p.id !== a.id); delete db.keys[a.id]; return null;
-      case "td_provider_models": if (!db.keys[a.id]) throw "add an API key first."; return ["whisper-large-v3", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
+      case "td_provider_models": { const at = db.providers.find((x) => x.id === a.id)?.baseUrl ?? ""; if (at.includes("ovh.net") || at.includes("kilo.ai")) { if (db.offline) throw "No connection to OVHcloud."; return at.includes("kilo.ai") ? ["kilo-auto/free", "openrouter/free"] : ["bge-m3", "gpt-oss-120b", "Qwen3.8-27B", "Qwen3.5-9B"]; } } if (!db.keys[a.id]) throw "add an API key first."; return ["whisper-large-v3", "openai/gpt-oss-20b", "openai/gpt-oss-120b"];
       case "td_settings": return db.settings;
       case "td_settings_save": db.settings = a.settings; return null;
       case "td_persona": return db.persona;
@@ -285,6 +285,33 @@ async function run(viewport) {
   check("first start offers on-device AI and a free Gemini key", true);
   check("welcome asks for a provider", true);
   check("window shown", (await page.evaluate(() => __db.calls)).includes("plugin:window|show"));
+
+  // Cloud AI without a key: one tap. When it can't be reached, nothing is left behind.
+  await page.evaluate(() => { __db.offline = true; });
+  await page.click(".setup-card >> text=Start now");
+  await page.waitForSelector(".setup-card .status.bad >> text=No connection");
+  check("no half-added provider", await page.evaluate(() => __db.providers.length === 0));
+  await page.evaluate(() => { __db.offline = false; });
+  await page.click(".setup-card >> text=Start now");
+  await page.waitForSelector(".toast >> text=OVHcloud is ready");
+  const free = await page.evaluate(() => __db.providers[0]);
+  check("starts without a key", free.models[0] === "gpt-oss-120b" && !free.models.includes("bge-m3") && !free.models.includes("gpt-oss-20b") && (await page.$eval(".model-picker", (s) => s.value)).endsWith("::gpt-oss-120b"), JSON.stringify(free));
+  await page.selectOption(".model-picker", "__add");
+  check("listed as needing no key", (await page.textContent(".prov-row")).includes("no key needed"));
+  await page.selectOption(".dialog .add-row select", "kilo");
+  await page.click(".dialog .add-row .btn-primary");
+  check("Kilo says what happens to messages", (await page.textContent(".dialog .form .hint")).includes("don't share anything private"));
+  await page.click(".form-actions >> text=Save");
+  await page.waitForSelector(".status.ok >> text=Connected");
+  check("a provider without a key is checked too", (await page.inputValue(".dialog textarea")).startsWith("kilo-auto/free"));
+  await page.click(".form-actions >> text=Delete");
+  await page.click(".form-actions >> text=Yes, delete");
+  await page.click(".prov-row");
+  await page.click(".form-actions >> text=Delete");
+  await page.click(".form-actions >> text=Yes, delete");
+  await page.waitForSelector(".prov-row", { state: "detached" });
+  await page.click(".dialog-head .icon-btn");
+  await page.waitForSelector(".welcome >> text=Other AI providers");
 
   // Add Groq with a key.
   await page.click(".welcome >> text=Other AI providers");
