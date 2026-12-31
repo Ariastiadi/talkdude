@@ -13,6 +13,7 @@ use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::mtmd::{mtmd_default_marker, MtmdBitmap, MtmdContext, MtmdInputText};
 use llama_cpp_2::sampling::LlamaSampler;
 use serde::Deserialize;
+use talkdude_core::device::turns_to_drop;
 
 /// Bumped by "Stop". A generation started with an older value stops at the next token.
 pub static STOP_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -33,6 +34,9 @@ pub struct GenParams {
     pub repeat_penalty: Option<f32>,
     /// For "thinking" models (Qwen 3.5): answer directly, without thinking first.
     pub no_think: Option<bool>,
+    /// A job next to the chat (learning a fact): the chat's memory comes back afterwards.
+    #[serde(default)]
+    pub aside: bool,
 }
 
 /// Tokens of the prompt decoded by the engine so far (for tests and timing).
@@ -91,7 +95,35 @@ pub fn build_prompt(model: &LlamaModel, messages: &[ChatMessage]) -> Result<Stri
     Ok(p)
 }
 
+/// Writes an answer. A job next to the chat (`params.aside`) puts the engine's memory of
+/// the chat back afterwards, so the next answer doesn't have to read it all again.
 pub fn generate(
+    backend: &LlamaBackend,
+    l: &mut Loaded,
+    messages: &[ChatMessage],
+    params: &GenParams,
+    images: &[Vec<u8>],
+    cancelled: &dyn Fn() -> bool,
+    on_token: &mut dyn FnMut(String),
+) -> Result<(), String> {
+    let saved = l.session.as_mut().filter(|s| params.aside && !s.tokens.is_empty()).and_then(|s| {
+        let state = s.ctx.state_seq_get(0, LlamaStateSeqFlags::default()).ok()?;
+        Some((s.tokens.clone(), state, s.snapshot.take()))
+    });
+    let result = answer(backend, l, messages, params, images, cancelled, on_token);
+    if let (Some(s), Some((tokens, state, snapshot))) = (l.session.as_mut(), saved) {
+        s.ctx.clear_kv_cache();
+        s.tokens.clear();
+        s.snapshot = None;
+        if s.ctx.state_seq_set(&state, 0).is_ok() {
+            s.tokens = tokens;
+            s.snapshot = snapshot;
+        }
+    }
+    result
+}
+
+fn answer(
     backend: &LlamaBackend,
     l: &mut Loaded,
     messages: &[ChatMessage],
@@ -154,7 +186,14 @@ pub fn generate(
         let has_system = msgs.first().map(|m| m.role == "system").unwrap_or(false);
         let first_turn = if has_system { 1 } else { 0 };
         if msgs.len() > first_turn + 1 {
-            msgs.remove(first_turn);
+            // Oldest turns first, in the same blocks as the app (see `turns_to_drop`).
+            let costs: Vec<usize> = msgs[first_turn..].iter().map(|m| vocab.tokenize(m.content.as_bytes(), false, true).len() + 5).collect();
+            let rest = (total as usize).saturating_sub(costs.iter().sum());
+            let mut drop = turns_to_drop(rest, &costs, budget as usize).max(1);
+            while drop + 1 < costs.len() && msgs[first_turn + drop].role != "user" {
+                drop += 1;
+            }
+            msgs.drain(first_turn..first_turn + drop);
             continue;
         }
         let last = msgs.len() - 1;
@@ -181,7 +220,8 @@ pub fn generate(
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx))
             .with_n_batch(512)
-            .with_n_ubatch(512)
+            // Work memory grows with this. 128 reads a prompt as fast as 512 and uses about 30 MB less.
+            .with_n_ubatch(128)
             .with_n_threads(l.n_threads)
             .with_n_threads_batch(l.n_threads);
         let ctx = l
@@ -241,7 +281,10 @@ pub fn generate(
             let snap_at = tokens.len().saturating_sub(1);
             // What the engine already has from the last answer.
             let mut keep = common_prefix(&sess.tokens, &all).min(all.len().saturating_sub(1));
-            if keep < sess.tokens.len() {
+            if sess.tokens.is_empty() {
+                // Also after a picture: the engine then holds text that isn't in the list.
+                ctx.clear_kv_cache();
+            } else if keep < sess.tokens.len() {
                 if !recurrent {
                     match ctx.clear_kv_cache_seq(Some(0), Some(keep as u32), None) {
                         Ok(true) => {}
@@ -414,5 +457,60 @@ mod tests {
             assert!(t3 <= 8, "asking again read {t3}");
             assert!(!a2.trim().is_empty());
         }
+    }
+
+    /// Learning a fact between two messages must not make the engine forget the chat.
+    #[test]
+    #[ignore]
+    fn an_aside_keeps_the_chat() {
+        let Ok(path) = std::env::var("QWEN_GGUF") else { return };
+        let backend = LlamaBackend::init().unwrap();
+        for force in [false, true] {
+            let model = LlamaModel::load_from_file(&backend, &path, &LlamaModelParams::default()).unwrap();
+            let mut l = Loaded { session: None, model: Box::new(model), n_ctx: 2048, n_threads: 2, mtmd: None, force_snapshots: force };
+            let sys = "You are a helpful assistant. Answer in one short sentence. ".repeat(20);
+            let (a1, _) = ask(&backend, &mut l, &[("system", &sys), ("user", "What is the capital of France?")]);
+            let note = [ChatMessage { role: "user".into(), content: "Write one fact about cats.".into() }];
+            generate(&backend, &mut l, &note, &GenParams { max_tokens: Some(16), aside: true, ..Default::default() }, &[], &|| false, &mut |_| {}).unwrap();
+            let (a2, read) = ask(&backend, &mut l, &[("system", &sys), ("user", "What is the capital of France?"), ("assistant", a1.trim()), ("user", "And of Italy?")]);
+            assert!(read < 40, "read {read} again (force={force})");
+            assert!(a2.contains("Rome"), "{a2}");
+        }
+    }
+
+    /// A chat longer than the engine's memory: most answers still read only what is new.
+    #[test]
+    #[ignore]
+    fn long_chats_are_not_read_again() {
+        let Ok(path) = std::env::var("QWEN_GGUF") else { return };
+        let backend = LlamaBackend::init().unwrap();
+        let model = LlamaModel::load_from_file(&backend, &path, &LlamaModelParams::default()).unwrap();
+        let mut l = Loaded { session: None, model: Box::new(model), n_ctx: 1024, n_threads: 2, mtmd: None, force_snapshots: false };
+        let mut chat: Vec<(String, String)> = vec![("system".into(), "Jawab singkat.".into())];
+        let mut reads = Vec::new();
+        for i in 0..40 {
+            chat.push(("user".into(), format!("Pesan nomor {i}: ceritakan sedikit tentang kota nomor {i} yang pernah kamu dengar, satu kalimat saja.")));
+            let view: Vec<(&str, &str)> = chat.iter().map(|(r, c)| (r.as_str(), c.as_str())).collect();
+            let (a, read) = ask(&backend, &mut l, &view);
+            reads.push(read);
+            chat.push(("assistant".into(), a.trim().to_string()));
+        }
+        println!("{reads:?}");
+        let full = reads.iter().filter(|r| **r > 200).count();
+        assert!(full <= 8, "read the whole chat {full} times: {reads:?}");
+    }
+
+    /// After a picture the engine holds text it has no list of: the next answer must start clean.
+    #[test]
+    #[ignore]
+    fn text_after_a_picture() {
+        let Ok(path) = std::env::var("QWEN_GGUF") else { return };
+        let backend = LlamaBackend::init().unwrap();
+        let model = LlamaModel::load_from_file(&backend, &path, &LlamaModelParams::default()).unwrap();
+        let mut l = Loaded { session: None, model: Box::new(model), n_ctx: 2048, n_threads: 2, mtmd: None, force_snapshots: false };
+        ask(&backend, &mut l, &[("user", "Name three fruits.")]);
+        l.session.as_mut().unwrap().tokens.clear(); // what the picture path leaves behind
+        let (a, _) = ask(&backend, &mut l, &[("user", "What is the capital of France?")]);
+        assert!(a.contains("Paris"), "{a}");
     }
 }

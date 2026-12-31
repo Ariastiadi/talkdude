@@ -86,6 +86,10 @@ pub async fn llm_download(
     if !url.starts_with("https://") {
         return Err("Only HTTPS downloads are allowed".into());
     }
+    // Say so before a big download, not after it.
+    if talkdude_core::device::DEVICE_MODELS.iter().any(|m| m.file() == file || m.vision_file() == Some(file.as_str())) {
+        cpu_ok()?;
+    }
     let path = model_path(&app, &file)?;
     let part = path.with_extension("gguf.part");
     let cancel = Arc::new(AtomicBool::new(false));
@@ -201,12 +205,18 @@ pub fn llm_cancel_download(file: Option<String>) {
 // llama.cpp objects stay on one dedicated thread; commands talk to it through a channel.
 
 
+/// What to load, and how.
+#[derive(Clone)]
+struct Setup {
+    path: PathBuf,
+    mmproj: Option<PathBuf>,
+    n_ctx: u32,
+    n_threads: i32,
+}
+
 enum Job {
     Load {
-        path: PathBuf,
-        mmproj: Option<PathBuf>,
-        n_ctx: u32,
-        n_threads: i32,
+        setup: Setup,
         reply: mpsc::Sender<Result<(), String>>,
     },
     Chat {
@@ -258,6 +268,30 @@ fn unload_if(path: &PathBuf) {
 }
 
 
+/// Without a message for this long, the engine gives back its work memory
+/// (and after three times this long, on phones, the model too).
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 4 * 60 });
+
+fn load(backend: &LlamaBackend, s: &Setup) -> Result<Loaded, String> {
+    let params = LlamaModelParams::default();
+    let model = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| LlamaModel::load_from_file(backend, &s.path, &params)))
+        .map_err(|_| "The on-device engine crashed while loading the model. Try a smaller model.".to_string())?
+        .map_err(|e| format!("Could not load the model: {e}. The file may be damaged; delete it and download again."))?;
+    // Optional "eyes": if they fail, the model still works for text.
+    let mtmd = s.mmproj.as_ref().and_then(|mp| {
+        let params = MtmdContextParams {
+            use_gpu: false,
+            print_timings: false,
+            n_threads: s.n_threads,
+            media_marker: std::ffi::CString::new(mtmd_default_marker()).ok()?,
+            image_min_tokens: -1,
+            image_max_tokens: llm_core::image_tokens(s.n_ctx),
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| MtmdContext::init_from_file(&mp.to_string_lossy(), &model, &params))).ok()?.ok()
+    });
+    Ok(Loaded { session: None, model: Box::new(model), n_ctx: s.n_ctx, n_threads: s.n_threads, mtmd, force_snapshots: false })
+}
+
 fn run_worker(rx: mpsc::Receiver<Job>) {
     let mut backend = match LlamaBackend::init() {
         Ok(b) => b,
@@ -281,57 +315,48 @@ fn run_worker(rx: mpsc::Receiver<Job>) {
     };
     backend.void_logs();
     let mut current: Option<Loaded> = None;
+    // The model to load again when it was put away while nobody was chatting.
+    let mut setup: Option<Setup> = None;
+    let mut idle = 0;
 
-    for job in rx {
+    loop {
+        let job = match rx.recv_timeout(IDLE) {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Nobody is chatting: give the memory back in two steps. Phones close
+                // background apps that keep a lot of it.
+                idle += 1;
+                if idle == 1 {
+                    if let Some(l) = current.as_mut() {
+                        l.session = None;
+                    }
+                } else if idle == 3 && cfg!(any(target_os = "android", test)) {
+                    current = None;
+                }
+                continue;
+            }
+        };
+        idle = 0;
         match job {
             Job::Unload { reply } => {
                 current = None;
+                setup = None;
                 if let Some(r) = reply {
                     let _ = r.send(());
                 }
             }
-            Job::Load {
-                path,
-                mmproj,
-                n_ctx,
-                n_threads,
-                reply,
-            } => {
+            Job::Load { setup: wanted, reply } => {
                 // Forget the old model first, so a failed load never leaves a stale "loaded" name.
                 current = None;
+                setup = None;
                 *LOADED.lock().unwrap() = None;
-                let params = LlamaModelParams::default();
-                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    LlamaModel::load_from_file(&backend, &path, &params)
-                }));
-                let res = match res {
-                    Ok(Ok(model)) => {
-                        // Optional "eyes": if they fail, the model still works for text.
-                        let mtmd = mmproj.as_ref().and_then(|mp| {
-                            let params = MtmdContextParams {
-                                use_gpu: false,
-                                print_timings: false,
-                                n_threads,
-                                media_marker: std::ffi::CString::new(mtmd_default_marker()).ok()?,
-                                image_min_tokens: -1,
-                                image_max_tokens: llm_core::image_tokens(n_ctx),
-                            };
-                            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                MtmdContext::init_from_file(&mp.to_string_lossy(), &model, &params)
-                            }));
-                            match r {
-                                Ok(Ok(m)) => Some(m),
-                                _ => None,
-                            }
-                        });
-                        let loaded_eyes = if mtmd.is_some() { mmproj.clone() } else { None };
-                        current = Some(Loaded { session: None, model: Box::new(model), n_ctx, n_threads, mtmd, force_snapshots: false });
-                        *LOADED.lock().unwrap() = Some((path, loaded_eyes));
-                        Ok(())
-                    }
-                    Ok(Err(e)) => Err(format!("Could not load the model: {e}. The file may be damaged; delete it and download again.")),
-                    Err(_) => Err("The on-device engine crashed while loading the model. Try a smaller model.".to_string()),
-                };
+                let res = load(&backend, &wanted).map(|l| {
+                    let eyes = if l.mtmd.is_some() { wanted.mmproj.clone() } else { None };
+                    *LOADED.lock().unwrap() = Some((wanted.path.clone(), eyes));
+                    current = Some(l);
+                    setup = Some(wanted);
+                });
                 let _ = reply.send(res);
             }
             Job::Chat {
@@ -344,6 +369,9 @@ fn run_worker(rx: mpsc::Receiver<Job>) {
                 reply,
             } => {
                 let cancelled = move || STOP_EPOCH.load(Ordering::SeqCst) != epoch || stopped().lock().unwrap().contains(&req_id);
+                if current.is_none() {
+                    current = setup.as_ref().and_then(|s| load(&backend, s).ok());
+                }
                 let res = match current.as_mut() {
                     None => Err("No on-device model is loaded.".to_string()),
                     Some(l) => {
@@ -359,6 +387,7 @@ fn run_worker(rx: mpsc::Receiver<Job>) {
                 let res = if matches!(&res, Err(e) if e == "CRASHED") {
                     // The model state can't be trusted after a panic: load it again next time.
                     current = None;
+                    setup = None;
                     *LOADED.lock().unwrap() = None;
                     Err("The on-device engine hit an error. Please try again.".to_string())
                 } else {
@@ -454,10 +483,7 @@ pub async fn llm_load(app: AppHandle, file: String, n_ctx: Option<u32>, mmproj: 
     let (reply, rx) = mpsc::channel();
     worker()
         .send(Job::Load {
-            path,
-            mmproj: eyes,
-            n_ctx: n_ctx.unwrap_or(4096),
-            n_threads: default_threads(),
+            setup: Setup { path, mmproj: eyes, n_ctx: n_ctx.unwrap_or(4096), n_threads: default_threads() },
             reply,
         })
         .map_err(|e| e.to_string())?;
@@ -548,5 +574,47 @@ mod tests {
         assert_eq!(super::fast_cores(&phone(4, 4)), Some(4));
         assert_eq!(super::fast_cores(&phone(0, 8)), None);
         assert_eq!(super::fast_cores(&[]), None);
+    }
+
+    /// The model is put away while nobody chats and comes back by itself with the next message.
+    /// QWEN_GGUF=/path/model.gguf cargo test --release idle -- --ignored
+    #[test]
+    #[ignore]
+    fn idle_model_comes_back() {
+        use super::*;
+        let Ok(path) = std::env::var("QWEN_GGUF") else { return };
+        let path = PathBuf::from(path);
+        let (reply, rx) = mpsc::channel();
+        worker().send(Job::Load { setup: Setup { path: path.clone(), mmproj: None, n_ctx: 1024, n_threads: 2 }, reply }).unwrap();
+        rx.recv().unwrap().unwrap();
+        let rss = || {
+            let s = std::fs::read_to_string("/proc/self/status").unwrap();
+            s.lines().find(|l| l.starts_with("RssAnon")).and_then(|l| l.split_whitespace().nth(1)).and_then(|n| n.parse::<u64>().ok()).unwrap() / 1024
+        };
+        let ask = || {
+            let out = Arc::new(Mutex::new(String::new()));
+            let o = out.clone();
+            let on_token = Channel::<String>::new(move |b| {
+                if let tauri::ipc::InvokeResponseBody::Json(j) = b {
+                    o.lock().unwrap().push_str(&serde_json::from_str::<String>(&j).unwrap());
+                }
+                Ok(())
+            });
+            let (reply, rx) = mpsc::channel();
+            let messages = vec![ChatMessage { role: "user".into(), content: "What is the capital of France?".into() }];
+            let params = GenParams { max_tokens: Some(24), temperature: Some(0.1), ..Default::default() };
+            worker().send(Job::Chat { messages, params, on_token, images: vec![], req_id: 0, epoch: STOP_EPOCH.load(Ordering::SeqCst), reply }).unwrap();
+            rx.recv().unwrap().unwrap();
+            let text = out.lock().unwrap().clone();
+            text
+        };
+        assert!(ask().contains("Paris"));
+        let busy = rss();
+        std::thread::sleep(Duration::from_secs(5));
+        let idle = rss();
+        println!("memory: {busy} MB while chatting, {idle} MB after a while");
+        assert!(idle + 40 < busy, "{busy} -> {idle}");
+        assert_eq!(LOADED.lock().unwrap().as_ref().map(|l| l.0.clone()), Some(path));
+        assert!(ask().contains("Paris"));
     }
 }
